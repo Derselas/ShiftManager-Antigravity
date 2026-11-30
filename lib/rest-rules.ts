@@ -1,22 +1,28 @@
 import { shiftKey } from "./types.ts";
 
+export interface RestRuleOptions {
+  allowConsecutiveDays?: boolean;
+}
+
 export function isWorkShift(shift: string | undefined): shift is "D" | "N" {
   return shift === "D" || shift === "N";
 }
 
 /**
  * Indices are dates on which a shift STARTS. A night starting on date i ends
- * on i+1; i+1 and i+2 must have no working shift. Readers may include adjacent
- * months so the same rule applies at month/year boundaries.
+ * on i+1; i+1 and i+2 must have no working shift. For 12h schedules, consecutive
+ * Day shifts (D->D) are forbidden; for 8h schedules (`allowConsecutiveDays: true`),
+ * consecutive Day shifts are permitted.
  */
 export function restConflicts(
   read: (index: number) => string | undefined,
   index: number,
   shift: string | undefined,
+  options: RestRuleOptions = {},
 ): number[] {
   if (!isWorkShift(shift)) return [];
   const conflicts = new Set<number>();
-  if (shift === "D") {
+  if (shift === "D" && !options.allowConsecutiveDays) {
     if (read(index - 1) === "D") conflicts.add(index - 1);
     if (read(index + 1) === "D") conflicts.add(index + 1);
   }

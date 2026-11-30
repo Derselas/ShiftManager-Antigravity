@@ -14,6 +14,7 @@ import {
   type Preferences,
   type Rules,
   type Schedule,
+  type StaffCategory,
   type StaffMember,
 } from "./types.ts";
 
@@ -32,10 +33,11 @@ export function generateSchedule(
   const dates = monthDays(year, month);
   const previousDays = new Date(year, month, 0).getDate();
   const holidays = holidayMapWithNextYear(year);
-  const premiumTable = buildPremiumTable(dates, holidays);
+  const premiumTable = buildPremiumTable(dates, holidays, rules.shiftHours);
   const workingDays = countMonthWorkingDays(dates, holidays);
   const workdays = dates.map((d) => isWorkday(d, holidays));
   const weekKeys = dates.map((d) => weekKey(d));
+  const restOpts = { allowConsecutiveDays: rules.allowConsecutiveDays };
 
   const out: Schedule = { ...leaves };
   const norms = staff.map((member) =>
@@ -69,6 +71,7 @@ export function generateSchedule(
     workdays[di] ? rules.weekdayDayMin : rules.weekendDayMin;
 
   const can = (p: number, di: number, type: "D" | "N"): boolean => {
+    if (type === "N" && !rules.hasNights) return false;
     const id = staff[p].id;
     if (out[shiftKey(id, di)] || unavailable(p, di)) return false;
     if (counts[p].d + counts[p].n >= norms[p].targetShifts) return false;
@@ -80,7 +83,7 @@ export function generateSchedule(
       }
       if (weekNights >= rules.weeklyNights) return false;
     }
-    return restConflicts(read(p), di, type).length === 0;
+    return restConflicts(read(p), di, type, restOpts).length === 0;
   };
 
   const validPerson = (p: number): boolean => {
@@ -91,80 +94,86 @@ export function generateSchedule(
       const s = out[shiftKey(id, i)];
       if (isWorkShift(s) && unavailable(p, i)) return false;
       if (s === "N") {
+        if (!rules.hasNights) return false;
         const w = weekKeys[i];
         weeks[w] = (weeks[w] || 0) + 1;
         if (weeks[w] > rules.weeklyNights) return false;
       }
-      if (restConflicts(reader, i, s).length > 0) return false;
+      if (restConflicts(reader, i, s, restOpts).length > 0) return false;
     }
     return true;
   };
 
-  const maxTargetNights = Math.max(0, ...norms.map((n) => n.targetNights));
-
-  // Phase 1: Place night shifts (paired with preceding Day shift where feasible
-  // to maintain exact 24h rest and norm feasibility). Respects preferredShift === "N".
-  const nightOrder = staff
-    .map((_, p) => p)
-    .sort((a, b) => {
-      const prefA = preferredShift(a) === "N" ? -1 : preferredShift(a) === "D" ? 1 : 0;
-      const prefB = preferredShift(b) === "N" ? -1 : preferredShift(b) === "D" ? 1 : 0;
-      return prefA - prefB || a - b;
-    });
-
-  for (let round = 0; round < maxTargetNights; round++) {
-    for (const p of nightOrder) {
-      if (counts[p].n >= norms[p].targetNights) continue;
-      const id = staff[p].id;
-      const preferredAnchor = (round * 7 + p * 3 + round * p) % dates.length;
-      const average = counts.reduce((sum, c) => sum + c.p, 0) / Math.max(1, staff.length);
-
-      const candidates = dates
-        .map((_, i) => i)
-        .sort((a, b) => {
-          const loadDiff = dayLoad(a, "N") - dayLoad(b, "N");
-          if (loadDiff !== 0) return loadDiff;
-          const pairPremA = premiumTable.N[a] + (a > 0 ? premiumTable.D[a - 1] : 0);
-          const pairPremB = premiumTable.N[b] + (b > 0 ? premiumTable.D[b - 1] : 0);
-          const balDiff =
-            Math.abs(counts[p].p + pairPremA - average) -
-            Math.abs(counts[p].p + pairPremB - average);
-          if (balDiff !== 0) return balDiff;
-          const prefA = prefersDay(p, a) ? -2 : 0;
-          const prefB = prefersDay(p, b) ? -2 : 0;
-          if (prefA !== prefB) return prefA - prefB;
-          return Math.abs(a - preferredAnchor) - Math.abs(b - preferredAnchor);
-        });
-
-      const di = candidates.find((i) => {
-        if (!can(p, i, "N") || dayLoad(i, "N") >= rules.nightMax) return false;
-        if (i === 0 || counts[p].d >= norms[p].dayTarget) return true;
-        return can(p, i - 1, "D") && dayLoad(i - 1, "D") < dayCap(i - 1);
+  // Phase 1: Night shifts (only when category includes nights)
+  if (rules.hasNights && rules.nightMax > 0) {
+    const maxTargetNights = Math.max(0, ...norms.map((n) => n.targetNights));
+    const nightOrder = staff
+      .map((_, p) => p)
+      .sort((a, b) => {
+        const prefA = preferredShift(a) === "N" ? -1 : preferredShift(a) === "D" ? 1 : 0;
+        const prefB = preferredShift(b) === "N" ? -1 : preferredShift(b) === "D" ? 1 : 0;
+        return prefA - prefB || a - b;
       });
 
-      if (di !== undefined) {
-        if (di > 0 && counts[p].d < norms[p].dayTarget && can(p, di - 1, "D")) {
-          out[shiftKey(id, di - 1)] = "D";
-          counts[p].d++;
-          counts[p].p += premiumTable.D[di - 1];
+    for (let round = 0; round < maxTargetNights; round++) {
+      for (const p of nightOrder) {
+        if (counts[p].n >= norms[p].targetNights) continue;
+        const id = staff[p].id;
+        const preferredAnchor = (round * 7 + p * 3 + round * p) % dates.length;
+        const average = counts.reduce((sum, c) => sum + c.p, 0) / Math.max(1, staff.length);
+
+        const candidates = dates
+          .map((_, i) => i)
+          .sort((a, b) => {
+            const loadDiff = dayLoad(a, "N") - dayLoad(b, "N");
+            if (loadDiff !== 0) return loadDiff;
+            const pairPremA = premiumTable.N[a] + (a > 0 ? premiumTable.D[a - 1] : 0);
+            const pairPremB = premiumTable.N[b] + (b > 0 ? premiumTable.D[b - 1] : 0);
+            const balDiff =
+              Math.abs(counts[p].p + pairPremA - average) -
+              Math.abs(counts[p].p + pairPremB - average);
+            if (balDiff !== 0) return balDiff;
+            const prefA = prefersDay(p, a) ? -2 : 0;
+            const prefB = prefersDay(p, b) ? -2 : 0;
+            if (prefA !== prefB) return prefA - prefB;
+            return Math.abs(a - preferredAnchor) - Math.abs(b - preferredAnchor);
+          });
+
+        const di = candidates.find((i) => {
+          if (!can(p, i, "N") || dayLoad(i, "N") >= rules.nightMax) return false;
+          if (i === 0 || counts[p].d >= norms[p].dayTarget) return true;
+          return can(p, i - 1, "D") && dayLoad(i - 1, "D") < dayCap(i - 1);
+        });
+
+        if (di !== undefined) {
+          if (di > 0 && counts[p].d < norms[p].dayTarget && can(p, di - 1, "D")) {
+            out[shiftKey(id, di - 1)] = "D";
+            counts[p].d++;
+            counts[p].p += premiumTable.D[di - 1];
+          }
+          out[shiftKey(id, di)] = "N";
+          counts[p].n++;
+          counts[p].p += premiumTable.N[di];
         }
-        out[shiftKey(id, di)] = "N";
-        counts[p].n++;
-        counts[p].p += premiumTable.N[di];
       }
     }
   }
 
-  // Phase 2: Alternate special and regular days; pick staff with fewest days & premium hours.
+  // Phase 2: Day shifts
   const ordered = dates
     .map((_, i) => i)
-    .sort(
-      (a, b) =>
+    .sort((a, b) => {
+      if (rules.allowConsecutiveDays) {
+        // For 8h schedules, prioritize weekdays first so staff naturally work Mon–Fri
+        return Number(workdays[b]) - Number(workdays[a]) || a - b;
+      }
+      return (
         (a % 2) - (b % 2) ||
         Number(isSpecialMoment(dates[b], holidays)) -
           Number(isSpecialMoment(dates[a], holidays)) ||
-        a - b,
-    );
+        a - b
+      );
+    });
 
   let guard = 0;
   while (counts.some((c, p) => c.d < norms[p].dayTarget) && guard++ < 600) {
@@ -289,27 +298,29 @@ export function generateSchedule(
   }
 
   // Phase 5b: Move Night shifts from nights above nightMin to understaffed nights.
-  for (let attempt = 0; attempt < 120; attempt++) {
-    const underIndex = dates.findIndex((_, i) => dayLoad(i, "N") < rules.nightMin);
-    if (underIndex === -1) break;
-    let moved = false;
-    for (let p = 0; p < staff.length && !moved; p++) {
-      const id = staff[p].id;
-      if (out[shiftKey(id, underIndex)] || unavailable(p, underIndex)) continue;
-      for (let source = 0; source < dates.length; source++) {
-        if (out[shiftKey(id, source)] !== "N") continue;
-        if (dayLoad(source, "N") <= rules.nightMin) continue;
-        delete out[shiftKey(id, source)];
-        out[shiftKey(id, underIndex)] = "N";
-        if (validPerson(p)) {
-          moved = true;
-          break;
+  if (rules.hasNights && rules.nightMin > 0) {
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const underIndex = dates.findIndex((_, i) => dayLoad(i, "N") < rules.nightMin);
+      if (underIndex === -1) break;
+      let moved = false;
+      for (let p = 0; p < staff.length && !moved; p++) {
+        const id = staff[p].id;
+        if (out[shiftKey(id, underIndex)] || unavailable(p, underIndex)) continue;
+        for (let source = 0; source < dates.length; source++) {
+          if (out[shiftKey(id, source)] !== "N") continue;
+          if (dayLoad(source, "N") <= rules.nightMin) continue;
+          delete out[shiftKey(id, source)];
+          out[shiftKey(id, underIndex)] = "N";
+          if (validPerson(p)) {
+            moved = true;
+            break;
+          }
+          delete out[shiftKey(id, underIndex)];
+          out[shiftKey(id, source)] = "N";
         }
-        delete out[shiftKey(id, underIndex)];
-        out[shiftKey(id, source)] = "N";
       }
+      if (!moved) break;
     }
-    if (!moved) break;
   }
 
   // Phase 6: Local search pairwise swaps of identical shift type to equalize premium hours.
@@ -384,4 +395,65 @@ export function generateSchedule(
   }
 
   return out;
+}
+
+/**
+ * Generates shifts either for a single category (preserving other categories untouched)
+ * or for all categories simultaneously, each obeying its own rules.
+ */
+export function generateForCategories(
+  year: number,
+  month: number,
+  currentSchedule: Schedule,
+  categories: StaffCategory[],
+  staff: StaffMember[],
+  prefs: Preferences,
+  previous: Schedule = {},
+  following: Schedule = {},
+  targetCategoryId?: string,
+): Schedule {
+  const catsToRun = targetCategoryId
+    ? categories.filter((c) => c.id === targetCategoryId)
+    : categories;
+  const affectedStaffIds = new Set(
+    staff
+      .filter((m) => catsToRun.some((c) => c.id === m.categoryId))
+      .map((m) => m.id),
+  );
+
+  // Preserve shifts of untouched categories
+  const result: Schedule = {};
+  for (const [k, v] of Object.entries(currentSchedule)) {
+    const sep = k.lastIndexOf(":");
+    const staffId = sep > 0 ? k.slice(0, sep) : "";
+    if (!affectedStaffIds.has(staffId)) {
+      result[k] = v;
+    }
+  }
+
+  for (const cat of catsToRun) {
+    const catStaff = staff.filter((m) => m.categoryId === cat.id);
+    const catIds = new Set(catStaff.map((m) => m.id));
+    const catLeaves: Schedule = {};
+    for (const [k, v] of Object.entries(currentSchedule)) {
+      if (v !== "C") continue;
+      const sep = k.lastIndexOf(":");
+      if (sep > 0 && catIds.has(k.slice(0, sep))) {
+        catLeaves[k] = "C";
+      }
+    }
+    const generated = generateSchedule(
+      year,
+      month,
+      catLeaves,
+      catStaff,
+      prefs,
+      cat.rules,
+      previous,
+      following,
+    );
+    Object.assign(result, generated);
+  }
+
+  return result;
 }

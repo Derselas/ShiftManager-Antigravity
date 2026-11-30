@@ -33,11 +33,14 @@ export function computePersonNorm(
       workingLeaveDays++;
     }
   }
+  const shiftHours = rules.shiftHours === 8 ? 8 : 12;
   const effectiveWorkingDays = Math.max(0, workingDays - workingLeaveDays);
-  const targetShifts = Math.round((effectiveWorkingDays * 8) / 12);
-  const targetHours = targetShifts * 12;
-  const targetNights =
-    workingLeaveDays === 0
+  const targetShifts = Math.round((effectiveWorkingDays * 8) / shiftHours);
+  const targetHours = targetShifts * shiftHours;
+
+  const targetNights = !rules.hasNights
+    ? 0
+    : workingLeaveDays === 0
       ? Math.min(rules.monthlyNights, targetShifts)
       : Math.min(
           rules.monthlyNights,

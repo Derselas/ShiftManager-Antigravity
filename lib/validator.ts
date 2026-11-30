@@ -28,12 +28,15 @@ export function validateSchedule(
   rules: Rules,
   previous: Schedule = {},
   following: Schedule = {},
+  categoryPrefix = "",
 ): ValidationResult {
   const dates = monthDays(year, month);
   const previousDays = new Date(year, month, 0).getDate();
   const holidays = holidayMapWithNextYear(year);
-  const premiumTable = buildPremiumTable(dates, holidays);
+  const premiumTable = buildPremiumTable(dates, holidays, rules.shiftHours);
   const monthWorkingDays = countMonthWorkingDays(dates, holidays);
+  const restOpts = { allowConsecutiveDays: rules.allowConsecutiveDays };
+  const prefix = categoryPrefix ? `[${categoryPrefix}] ` : "";
 
   const stats: Record<string, StaffStats> = {};
   const cellWarnings: Record<string, string[]> = {};
@@ -41,7 +44,7 @@ export function validateSchedule(
 
   const warn = (k: string, msg: string) => {
     (cellWarnings[k] ??= []).push(msg);
-    warnings.push(msg);
+    warnings.push(`${prefix}${msg}`);
   };
 
   for (const member of staff) {
@@ -59,7 +62,7 @@ export function validateSchedule(
     }
 
     const norm = computePersonNorm(dates, holidays, schedule, member.id, rules, monthWorkingDays);
-    const total = (d + n) * 12;
+    const total = d * rules.shiftHours + n * 12;
     const diff = total - norm.targetHours;
     stats[member.id] = {
       d,
@@ -87,12 +90,17 @@ export function validateSchedule(
     for (let i = 0; i < dates.length; i++) {
       const k = shiftKey(member.id, i);
       const s = schedule[k];
-      if (s === "N") (weeks[weekKey(dates[i])] ??= []).push(i);
+      if (s === "N") {
+        if (!rules.hasNights) {
+          warn(k, `${member.name}: categoria nu include ture de noapte (ziua ${i + 1})`);
+        }
+        (weeks[weekKey(dates[i])] ??= []).push(i);
+      }
       if (prefs[member.id]?.unavailable.includes(i + 1) && isWorkShift(s)) {
         warn(k, `${member.name} lucrează într-o zi indisponibilă (${i + 1})`);
       }
 
-      for (const other of restConflicts(reader, i, s)) {
+      for (const other of restConflicts(reader, i, s, restOpts)) {
         if (other >= 0 && other < dates.length && other < i) continue;
         const night = s === "N" || reader(other) === "N";
         const otherDate = new Date(year, month, other + 1).toLocaleDateString("ro-RO");
@@ -108,20 +116,22 @@ export function validateSchedule(
       }
     }
 
-    for (const [w, list] of Object.entries(weeks)) {
-      if (list.length > rules.weeklyNights) {
-        for (const i of list) {
-          warn(shiftKey(member.id, i), `${member.name}: ${list.length} nopți în săptămâna ${w}`);
+    if (rules.hasNights) {
+      for (const [w, list] of Object.entries(weeks)) {
+        if (list.length > rules.weeklyNights) {
+          for (const i of list) {
+            warn(shiftKey(member.id, i), `${member.name}: ${list.length} nopți în săptămâna ${w}`);
+          }
         }
+      }
+      if (n !== norm.targetNights) {
+        warnings.push(`${prefix}${member.name}: ${n} nopți din ${norm.targetNights}`);
       }
     }
 
-    if (n !== norm.targetNights) {
-      warnings.push(`${member.name}: ${n} nopți din ${norm.targetNights}`);
-    }
     if (diff !== 0) {
       warnings.push(
-        `${member.name}: ${diff > 0 ? "depășire" : "lipsă"} de ${Math.abs(diff)}h față de normă`,
+        `${prefix}${member.name}: ${diff > 0 ? "depășire" : "lipsă"} de ${Math.abs(diff)}h față de normă`,
       );
     }
   }
@@ -138,12 +148,16 @@ export function validateSchedule(
     const minD = wd ? rules.weekdayDayMin : rules.weekendDayMin;
     const maxD = wd ? rules.weekdayDayMax : rules.weekendDayMax;
     const dayOk = d >= minD && d <= maxD;
-    const nightOk = n >= rules.nightMin && n <= rules.nightMax;
+    const nightOk = !rules.hasNights
+      ? n === 0
+      : n >= rules.nightMin && n <= rules.nightMax;
     if (!dayOk) {
-      warnings.push(`Ziua ${i + 1}: ${d} în tura de zi (necesar ${minD}–${maxD})`);
+      warnings.push(`${prefix}Ziua ${i + 1}: ${d} în tura de zi (necesar ${minD}–${maxD})`);
     }
     if (!nightOk) {
-      warnings.push(`Ziua ${i + 1}: ${n} în tura de noapte (necesar ${rules.nightMin}–${rules.nightMax})`);
+      warnings.push(
+        `${prefix}Ziua ${i + 1}: ${n} în tura de noapte (necesar ${rules.nightMin}–${rules.nightMax})`,
+      );
     }
     return {
       dayIndex: i,
@@ -151,8 +165,8 @@ export function validateSchedule(
       n,
       minD,
       maxD,
-      minN: rules.nightMin,
-      maxN: rules.nightMax,
+      minN: rules.hasNights ? rules.nightMin : 0,
+      maxN: rules.hasNights ? rules.nightMax : 0,
       dayOk,
       nightOk,
     };
@@ -166,7 +180,7 @@ export function validateSchedule(
       ? Math.round((Math.max(...activePremiums) - Math.min(...activePremiums)) * 100) / 100
       : 0;
   if (premiumSpread > 0) {
-    warnings.push(`Diferență de ${premiumSpread}h între orele de sărbătoare`);
+    warnings.push(`${prefix}Diferență de ${premiumSpread}h între orele de sărbătoare`);
   }
 
   return { warnings, cellWarnings, stats, dayCoverage, premiumSpread };

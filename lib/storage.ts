@@ -1,27 +1,40 @@
 import {
-  DEFAULT_RULES,
+  DEFAULT_CATEGORIES,
   DEFAULT_STAFF,
   monthKey,
+  normalizeRules,
   shiftKey,
-  type FullBackupV3,
+  type CategoryColor,
+  type FullBackupV4,
   type MonthData,
   type Preference,
   type Preferences,
   type Rules,
   type Schedule,
   type Shift,
+  type StaffCategory,
   type StaffMember,
   type Version,
 } from "./types.ts";
 
+const CATEGORIES_KEY = "shift-manager-categories";
 const STAFF_KEY = "shift-manager-staff";
-const RULES_KEY = "shift-manager-rules";
+const LEGACY_RULES_KEY = "shift-manager-rules";
 const LEGACY_PREFS_KEY = "shift-manager-prefs";
 const SCHEMA_VERSION_KEY = "shift-manager-schema-version";
 
 const SCHEDULE_PREFIX = "shift-manager-";
 const VERSIONS_PREFIX = "shift-manager-versions-";
 const PREFS_PREFIX = "shift-manager-prefs-";
+
+const VALID_COLORS: Set<CategoryColor> = new Set([
+  "blue",
+  "green",
+  "lightblue",
+  "violet",
+  "amber",
+  "rose",
+]);
 
 export function scheduleStorageKey(year: number, month: number): string {
   return `${SCHEDULE_PREFIX}${year}-${month}`;
@@ -48,12 +61,41 @@ function isShift(value: unknown): value is Shift {
   return value === "D" || value === "N" || value === "C";
 }
 
-export function normalizeStaffList(raw: unknown): StaffMember[] {
+export function normalizeCategories(raw: unknown, fallbackRules?: Partial<Rules>): StaffCategory[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return DEFAULT_CATEGORIES.map((c, idx) =>
+      idx === 0 && fallbackRules
+        ? { ...c, rules: normalizeRules(fallbackRules) }
+        : { ...c, rules: { ...c.rules } },
+    );
+  }
+  const list = raw
+    .map((entry): StaffCategory | null => {
+      if (!entry || typeof entry !== "object") return null;
+      const obj = entry as Partial<StaffCategory>;
+      if (typeof obj.id !== "string" || typeof obj.name !== "string") return null;
+      const color: CategoryColor =
+        obj.color && VALID_COLORS.has(obj.color) ? obj.color : "blue";
+      return {
+        id: obj.id,
+        name: obj.name,
+        color,
+        rules: normalizeRules(obj.rules),
+      };
+    })
+    .filter((x): x is StaffCategory => x !== null);
+  return list.length > 0 ? list : DEFAULT_CATEGORIES;
+}
+
+export function normalizeStaffList(
+  raw: unknown,
+  defaultCategoryId = DEFAULT_CATEGORIES[0].id,
+): StaffMember[] {
   if (!Array.isArray(raw) || raw.length === 0) return DEFAULT_STAFF;
   return raw
     .map((entry, i): StaffMember | null => {
       if (typeof entry === "string") {
-        return { id: `staff-${i + 1}`, name: entry };
+        return { id: `staff-${i + 1}`, name: entry, categoryId: defaultCategoryId };
       }
       if (
         entry &&
@@ -61,17 +103,19 @@ export function normalizeStaffList(raw: unknown): StaffMember[] {
         typeof (entry as StaffMember).id === "string" &&
         typeof (entry as StaffMember).name === "string"
       ) {
-        return { id: (entry as StaffMember).id, name: (entry as StaffMember).name };
+        const m = entry as Partial<StaffMember>;
+        return {
+          id: m.id!,
+          name: m.name!,
+          categoryId:
+            typeof m.categoryId === "string" && m.categoryId ? m.categoryId : defaultCategoryId,
+        };
       }
       return null;
     })
     .filter((x): x is StaffMember => x !== null);
 }
 
-/**
- * Converts legacy index-based keys (`"0-15"`) into stable ID keys (`"staff-1:15"`).
- * Keys already in `${staffId}:${dayIndex}` format are preserved as-is.
- */
 export function migrateScheduleKeys(
   raw: Record<string, unknown>,
   staff: StaffMember[],
@@ -120,25 +164,53 @@ export function migratePreferencesKeys(
 }
 
 /**
- * Runs one-time non-destructive migration of localStorage from v1/v2 (index-based)
- * to v3 (stable staff IDs + per-month preferences).
+ * Runs non-destructive migration of localStorage from v1/v2/v3 to v4 (multi-category).
  */
 export function ensureMigratedStorage(storage: Storage): {
+  categories: StaffCategory[];
   staff: StaffMember[];
-  rules: Rules;
 } {
-  const rawStaff = safeParse<unknown>(storage.getItem(STAFF_KEY), DEFAULT_STAFF);
-  const staff = normalizeStaffList(rawStaff);
-  const rawRules = safeParse<Partial<Rules>>(storage.getItem(RULES_KEY), {});
-  const rules: Rules = { ...DEFAULT_RULES, ...rawRules };
+  const currentVersion = storage.getItem(SCHEMA_VERSION_KEY);
+  const rawLegacyRules = safeParse<Partial<Rules> | null>(
+    storage.getItem(LEGACY_RULES_KEY),
+    null,
+  );
+  const rawCategories = safeParse<unknown>(storage.getItem(CATEGORIES_KEY), null);
+  const categories = normalizeCategories(rawCategories, rawLegacyRules ?? undefined);
 
-  if (storage.getItem(SCHEMA_VERSION_KEY) === "3") {
-    return { staff, rules };
+  const rawStaff = safeParse<unknown>(storage.getItem(STAFF_KEY), null);
+  let staff: StaffMember[];
+
+  if (rawStaff === null) {
+    staff = DEFAULT_STAFF;
+  } else {
+    staff = normalizeStaffList(rawStaff, categories[0].id);
+    // Ensure every staff member points to an existing category
+    const catIds = new Set(categories.map((c) => c.id));
+    staff = staff.map((m) =>
+      catIds.has(m.categoryId) ? m : { ...m, categoryId: categories[0].id },
+    );
+    // When upgrading from v3 (single-category) to v4, add default staff for newly created categories
+    if (currentVersion !== "4") {
+      const hasInf = staff.some((m) => m.categoryId === "cat-infirmiere");
+      const hasIng = staff.some((m) => m.categoryId === "cat-ingrijitoare");
+      if (!hasInf && catIds.has("cat-infirmiere")) {
+        staff = [...staff, ...DEFAULT_STAFF.filter((m) => m.categoryId === "cat-infirmiere")];
+      }
+      if (!hasIng && catIds.has("cat-ingrijitoare")) {
+        staff = [...staff, ...DEFAULT_STAFF.filter((m) => m.categoryId === "cat-ingrijitoare")];
+      }
+    }
   }
 
-  storage.setItem(STAFF_KEY, JSON.stringify(staff));
-  storage.setItem(RULES_KEY, JSON.stringify(rules));
+  if (currentVersion === "4") {
+    return { categories, staff };
+  }
 
+  storage.setItem(CATEGORIES_KEY, JSON.stringify(categories));
+  storage.setItem(STAFF_KEY, JSON.stringify(staff));
+
+  // Migrate legacy v1/v2 schedule & prefs keys if needed
   const legacyPrefsRaw = safeParse<Record<string, unknown>>(
     storage.getItem(LEGACY_PREFS_KEY),
     {},
@@ -177,8 +249,8 @@ export function ensureMigratedStorage(storage: Storage): {
     }
   }
 
-  storage.setItem(SCHEMA_VERSION_KEY, "3");
-  return { staff, rules };
+  storage.setItem(SCHEMA_VERSION_KEY, "4");
+  return { categories, staff };
 }
 
 export function loadMonthData(
@@ -223,24 +295,24 @@ export function saveMonthData(
   storage.setItem(versionsStorageKey(year, month), JSON.stringify(data.versions));
 }
 
-export function saveStaffAndRules(
+export function saveCategoriesAndStaff(
   storage: Storage,
+  categories: StaffCategory[],
   staff: StaffMember[],
-  rules: Rules,
 ): void {
+  storage.setItem(CATEGORIES_KEY, JSON.stringify(categories));
   storage.setItem(STAFF_KEY, JSON.stringify(staff));
-  storage.setItem(RULES_KEY, JSON.stringify(rules));
-  storage.setItem(SCHEMA_VERSION_KEY, "3");
+  storage.setItem(SCHEMA_VERSION_KEY, "4");
 }
 
 export function exportFullBackup(
   storage: Storage,
+  categories: StaffCategory[],
   staff: StaffMember[],
-  rules: Rules,
   activeYear: number,
   activeMonth: number,
   currentMonthData: MonthData,
-): FullBackupV3 {
+): FullBackupV4 {
   const months: Record<string, MonthData> = {};
   const monthIds = new Set<string>([monthKey(activeYear, activeMonth)]);
 
@@ -258,18 +330,17 @@ export function exportFullBackup(
     const [yStr, mStr] = id.split("-");
     const y = Number(yStr);
     const m = Number(mStr);
-    if (y === activeYear && m === activeMonth) {
-      months[id] = currentMonthData;
-    } else {
-      months[id] = loadMonthData(storage, y, m, staff);
-    }
+    months[id] =
+      y === activeYear && m === activeMonth
+        ? currentMonthData
+        : loadMonthData(storage, y, m, staff);
   }
 
   return {
-    version: 3,
+    version: 4,
     exportedAt: new Date().toISOString(),
+    categories,
     staff,
-    rules,
     activeYear,
     activeMonth,
     months,
@@ -277,8 +348,8 @@ export function exportFullBackup(
 }
 
 export interface ImportedBackupResult {
+  categories: StaffCategory[];
   staff: StaffMember[];
-  rules: Rules;
   targetYear: number;
   targetMonth: number;
   importedMonths: Record<string, MonthData>;
@@ -286,20 +357,24 @@ export interface ImportedBackupResult {
 }
 
 /**
- * Parses either a v3 full backup (multi-month) or a legacy v2 single-month backup.
+ * Parses v4 (multi-category), v3 (multi-month), or v2 (legacy single-month) JSON backups.
  */
 export function parseBackupJson(rawText: string): ImportedBackupResult {
   const data = JSON.parse(rawText) as Record<string, unknown>;
 
   if (
-    data.version === 3 &&
+    (data.version === 4 || data.version === 3) &&
     Array.isArray(data.staff) &&
     data.months &&
     typeof data.months === "object"
   ) {
-    const staff = normalizeStaffList(data.staff);
-    const rules: Rules = { ...DEFAULT_RULES, ...(data.rules as Partial<Rules>) };
+    const categories =
+      data.version === 4
+        ? normalizeCategories(data.categories)
+        : normalizeCategories(null, data.rules as Partial<Rules> | undefined);
+    const staff = normalizeStaffList(data.staff, categories[0].id);
     const importedMonths: Record<string, MonthData> = {};
+
     for (const [mKey, rawMonth] of Object.entries(data.months as Record<string, unknown>)) {
       if (!/^\d{4}-\d{1,2}$/.test(mKey) || !rawMonth || typeof rawMonth !== "object") continue;
       const md = rawMonth as Partial<MonthData>;
@@ -314,6 +389,7 @@ export function parseBackupJson(rawText: string): ImportedBackupResult {
           : [],
       };
     }
+
     const keys = Object.keys(importedMonths);
     const targetYear = Number.isInteger(data.activeYear)
       ? Number(data.activeYear)
@@ -323,8 +399,8 @@ export function parseBackupJson(rawText: string): ImportedBackupResult {
       : Number(keys[0]?.split("-")[1] ?? new Date().getMonth());
 
     return {
+      categories,
       staff,
-      rules,
       targetYear,
       targetMonth,
       importedMonths,
@@ -340,8 +416,8 @@ export function parseBackupJson(rawText: string): ImportedBackupResult {
     Number.isInteger(data.year) &&
     Number.isInteger(data.month)
   ) {
-    const staff = normalizeStaffList(data.staff);
-    const rules: Rules = { ...DEFAULT_RULES, ...(data.rules as Partial<Rules>) };
+    const categories = normalizeCategories(null, data.rules as Partial<Rules> | undefined);
+    const staff = normalizeStaffList(data.staff, categories[0].id);
     const year = Number(data.year);
     const month = Number(data.month);
     const mKey = monthKey(year, month);
@@ -353,8 +429,8 @@ export function parseBackupJson(rawText: string): ImportedBackupResult {
       : [];
 
     return {
+      categories,
       staff,
-      rules,
       targetYear: year,
       targetMonth: month,
       importedMonths: {

@@ -106,12 +106,14 @@ export function computePremiumHours(
   date: Date,
   shift: Shift | undefined,
   holidays: Record<string, string>,
+  dayShiftHours: 8 | 12 = 12,
 ): number {
   if (shift !== "D" && shift !== "N") return 0;
   const start = new Date(date);
   start.setHours(shift === "D" ? 7 : 19, 0, 0, 0);
+  const totalMinutes = shift === "D" ? dayShiftHours * 60 : 720;
   let minutes = 0;
-  for (let i = 0; i < 720; i++) {
+  for (let i = 0; i < totalMinutes; i++) {
     const x = new Date(start.getTime() + i * 60000 + 30000);
     if (isSpecialMoment(x, holidays)) minutes++;
   }
@@ -130,10 +132,11 @@ export interface PremiumTable {
 export function buildPremiumTable(
   dates: Date[],
   holidays: Record<string, string>,
+  dayShiftHours: 8 | 12 = 12,
 ): PremiumTable {
   return {
-    D: dates.map((d) => computePremiumHours(d, "D", holidays)),
-    N: dates.map((d) => computePremiumHours(d, "N", holidays)),
+    D: dates.map((d) => computePremiumHours(d, "D", holidays, dayShiftHours)),
+    N: dates.map((d) => computePremiumHours(d, "N", holidays, dayShiftHours)),
   };
 }
 

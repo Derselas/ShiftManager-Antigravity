@@ -1,8 +1,9 @@
 "use client";
 /* eslint-disable react-hooks/set-state-in-effect -- localStorage is loaded when the selected month changes */
 
-import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { generateSchedule } from "@/lib/generator";
+import { Fragment, type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CATEGORY_THEMES } from "@/lib/category-theme";
+import { generateForCategories } from "@/lib/generator";
 import {
   DAYS,
   holidayMapWithNextYear,
@@ -18,25 +19,31 @@ import {
   exportFullBackup,
   loadMonthData,
   parseBackupJson,
+  saveCategoriesAndStaff,
   saveMonthData,
-  saveStaffAndRules,
 } from "@/lib/storage";
 import {
+  createCategoryId,
   createStaffId,
-  DEFAULT_RULES,
+  DEFAULT_CATEGORIES,
   DEFAULT_STAFF,
   EMPTY_PREFERENCE,
   monthKey,
+  normalizeRules,
   shiftKey,
+  type CategoryColor,
   type Preference,
   type Preferences,
   type Rules,
   type Schedule,
+  type StaffCategory,
   type StaffMember,
+  type ValidationResult,
   type Version,
 } from "@/lib/types";
 import { validateSchedule } from "@/lib/validator";
 import { APP_AUTHOR, APP_VERSION } from "@/lib/version";
+import { CategoryModal } from "./CategoryModal";
 
 interface DialogState {
   title: string;
@@ -47,15 +54,15 @@ interface DialogState {
   onConfirm?: () => void;
 }
 
-const RULE_FIELDS: [string, keyof Rules][] = [
-  ["Zi lucrătoare minim", "weekdayDayMin"],
-  ["Zi lucrătoare maxim", "weekdayDayMax"],
-  ["Weekend minim", "weekendDayMin"],
-  ["Weekend maxim", "weekendDayMax"],
-  ["Noapte minim", "nightMin"],
-  ["Noapte maxim", "nightMax"],
-  ["Nopți / lună", "monthlyNights"],
-  ["Nopți / săptămână", "weeklyNights"],
+const NUMERIC_RULE_FIELDS: [string, keyof Rules, boolean][] = [
+  ["Zi lucrătoare minim", "weekdayDayMin", false],
+  ["Zi lucrătoare maxim", "weekdayDayMax", false],
+  ["Weekend minim", "weekendDayMin", false],
+  ["Weekend maxim", "weekendDayMax", false],
+  ["Noapte minim", "nightMin", true],
+  ["Noapte maxim", "nightMax", true],
+  ["Nopți / lună", "monthlyNights", true],
+  ["Nopți / săptămână", "weeklyNights", true],
 ];
 
 function downloadFile(name: string, text: string, type: string) {
@@ -74,8 +81,12 @@ export function ShiftManagerClient() {
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth());
+  const [categories, setCategories] = useState<StaffCategory[]>(DEFAULT_CATEGORIES);
   const [staff, setStaff] = useState<StaffMember[]>(DEFAULT_STAFF);
-  const [rules, setRules] = useState<Rules>(DEFAULT_RULES);
+  /** "all" = Grafic comun cu toate categoriile, sau ID-ul unei categorii pentru pagina ei dedicată */
+  const [activePage, setActivePage] = useState<"all" | string>("all");
+  const [rulesEditCatId, setRulesEditCatId] = useState<string>(DEFAULT_CATEGORIES[0].id);
+
   const [schedule, setSchedule] = useState<Schedule>({});
   const [prefs, setPrefs] = useState<Preferences>({});
   const [versions, setVersions] = useState<Version[]>([]);
@@ -86,11 +97,15 @@ export function ShiftManagerClient() {
 
   const [panel, setPanel] = useState<"staff" | "rules" | "stats" | null>(null);
   const [newName, setNewName] = useState("");
+  const [newMemberCatId, setNewMemberCatId] = useState<string>(DEFAULT_CATEGORIES[0].id);
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [status, setStatus] = useState("Salvat local în browser");
   const [past, setPast] = useState<Schedule[]>([]);
   const [future, setFuture] = useState<Schedule[]>([]);
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [categoryModal, setCategoryModal] = useState<
+    { open: true; editing: StaffCategory | null } | { open: false }
+  >({ open: false });
 
   const fileRef = useRef<HTMLInputElement>(null);
   const hydratedGlobalRef = useRef(false);
@@ -100,15 +115,45 @@ export function ShiftManagerClient() {
   const dates = useMemo(() => monthDays(year, month), [year, month]);
   const holidays = useMemo(() => holidayMapWithNextYear(year), [year]);
   const workingDays = useMemo(() => countMonthWorkingDays(dates, holidays), [dates, holidays]);
-  const baseTargetShifts = Math.round((workingDays * 8) / 12);
 
-  // Hydrate staff & rules from browser localStorage
+  const activeCategory = useMemo(
+    () => (activePage === "all" ? null : categories.find((c) => c.id === activePage) ?? null),
+    [activePage, categories],
+  );
+
+  const visibleCategories = useMemo(
+    () => (activeCategory ? [activeCategory] : categories),
+    [activeCategory, categories],
+  );
+
+  const visibleStaff = useMemo(
+    () =>
+      activeCategory ? staff.filter((m) => m.categoryId === activeCategory.id) : staff,
+    [activeCategory, staff],
+  );
+
+  const rulesTargetCategory = useMemo(() => {
+    if (activeCategory) return activeCategory;
+    return categories.find((c) => c.id === rulesEditCatId) ?? categories[0];
+  }, [activeCategory, categories, rulesEditCatId]);
+
+  const staffCategoryMap = useMemo(() => {
+    const map = new Map<string, StaffCategory>();
+    for (const c of categories) map.set(c.id, c);
+    return map;
+  }, [categories]);
+
+  // Hydrate categories & staff from browser localStorage
   useEffect(() => {
     hydratedGlobalRef.current = false;
     try {
       const migrated = ensureMigratedStorage(localStorage);
+      setCategories(migrated.categories);
       setStaff(migrated.staff);
-      setRules(migrated.rules);
+      if (migrated.categories[0]) {
+        setRulesEditCatId(migrated.categories[0].id);
+        setNewMemberCatId(migrated.categories[0].id);
+      }
     } catch {
       // Fallback to defaults
     }
@@ -166,30 +211,57 @@ export function ShiftManagerClient() {
     }
   }, [schedule, prefs, versions, year, month, activeMonthId]);
 
-  // Persist staff & rules
+  // Persist categories & staff
   useEffect(() => {
     if (!hydratedGlobalRef.current) return;
     try {
-      saveStaffAndRules(localStorage, staff, rules);
+      saveCategoriesAndStaff(localStorage, categories, staff);
     } catch {
       setStatus("Eroare la salvarea setărilor");
     }
-  }, [staff, rules]);
+  }, [categories, staff]);
 
-  const validation = useMemo(
-    () =>
-      validateSchedule(
+  // Validate each visible category independently according to its own rules
+  const validationsByCategory = useMemo(() => {
+    const map: Record<string, ValidationResult> = {};
+    for (const cat of visibleCategories) {
+      const catStaff = staff.filter((m) => m.categoryId === cat.id);
+      map[cat.id] = validateSchedule(
         year,
         month,
         schedule,
-        staff,
+        catStaff,
         prefs,
-        rules,
+        cat.rules,
         adjacent.previous,
         adjacent.following,
-      ),
-    [year, month, schedule, staff, prefs, rules, adjacent],
+        visibleCategories.length > 1 ? cat.name : "",
+      );
+    }
+    return map;
+  }, [visibleCategories, staff, year, month, schedule, prefs, adjacent]);
+
+  const combinedWarnings = useMemo(
+    () => visibleCategories.flatMap((c) => validationsByCategory[c.id]?.warnings ?? []),
+    [visibleCategories, validationsByCategory],
   );
+
+  const combinedCellWarnings = useMemo(() => {
+    const out: Record<string, string[]> = {};
+    for (const c of visibleCategories) {
+      const cw = validationsByCategory[c.id]?.cellWarnings ?? {};
+      Object.assign(out, cw);
+    }
+    return out;
+  }, [visibleCategories, validationsByCategory]);
+
+  const combinedStats = useMemo(() => {
+    const out: ValidationResult["stats"] = {};
+    for (const c of visibleCategories) {
+      Object.assign(out, validationsByCategory[c.id]?.stats ?? {});
+    }
+    return out;
+  }, [visibleCategories, validationsByCategory]);
 
   const commit = useCallback(
     (next: Schedule, label = "Salvat local în browser") => {
@@ -220,7 +292,7 @@ export function ShiftManagerClient() {
   }, [future, schedule]);
 
   const handleExportBackup = useCallback(() => {
-    const backup = exportFullBackup(localStorage, staff, rules, year, month, {
+    const backup = exportFullBackup(localStorage, categories, staff, year, month, {
       schedule,
       prefs,
       versions,
@@ -232,14 +304,15 @@ export function ShiftManagerClient() {
     );
     const count = Object.keys(backup.months).length;
     setStatus(`Backup exportat (${count} ${count === 1 ? "lună" : "luni"})`);
-  }, [staff, rules, year, month, schedule, prefs, versions]);
+  }, [categories, staff, year, month, schedule, prefs, versions]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       const editing = el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
       if (e.key === "Escape") {
-        if (dialog) setDialog(null);
+        if (categoryModal.open) setCategoryModal({ open: false });
+        else if (dialog) setDialog(null);
         else setPanel(null);
         return;
       }
@@ -264,7 +337,7 @@ export function ShiftManagerClient() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dialog, handleExportBackup, undo, redo]);
+  }, [categoryModal.open, dialog, handleExportBackup, undo, redo]);
 
   const changeMonth = (delta: number) => {
     const d = new Date(year, month + delta, 1);
@@ -272,12 +345,14 @@ export function ShiftManagerClient() {
     setMonth(d.getMonth());
   };
 
-  const handleCycle = (staffId: string, dayIndex: number) => {
+  const handleCycle = (member: StaffMember, dayIndex: number) => {
+    const cat = staffCategoryMap.get(member.categoryId);
+    const hasNights = cat?.rules.hasNights ?? true;
     const next = { ...schedule };
-    const k = shiftKey(staffId, dayIndex);
+    const k = shiftKey(member.id, dayIndex);
     const v = next[k];
     if (!v) next[k] = "D";
-    else if (v === "D") next[k] = "N";
+    else if (v === "D") next[k] = hasNights ? "N" : "C";
     else if (v === "N") next[k] = "C";
     else delete next[k];
     commit(next);
@@ -298,29 +373,28 @@ export function ShiftManagerClient() {
 
   const handleGenerate = () => {
     const t0 = performance.now();
-    const leaves = Object.fromEntries(
-      Object.entries(schedule).filter(([, v]) => v === "C"),
-    ) as Schedule;
-    const next = generateSchedule(
+    const next = generateForCategories(
       year,
       month,
-      leaves,
+      schedule,
+      categories,
       staff,
       prefs,
-      rules,
       adjacent.previous,
       adjacent.following,
+      activeCategory?.id,
     );
     const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
-    commit(next, `Program generat (${elapsedMs} ms)`);
+    const scopeLabel = activeCategory ? activeCategory.name : "toate categoriile";
+    commit(next, `Generat: ${scopeLabel} (${elapsedMs} ms)`);
     setVersions((v) =>
       [
         {
           id: Date.now(),
-          label: `Generat ${new Date().toLocaleTimeString("ro-RO", {
-            hour: "2-digit",
-            minute: "2-digit",
-          })}`,
+          label: `${activeCategory ? activeCategory.name : "Toate"} · ${new Date().toLocaleTimeString(
+            "ro-RO",
+            { hour: "2-digit", minute: "2-digit" },
+          )}`,
           schedule: next,
         },
         ...v,
@@ -328,10 +402,73 @@ export function ShiftManagerClient() {
     );
   };
 
+  const handleSaveCategory = (payload: {
+    id?: string;
+    name: string;
+    color: CategoryColor;
+    rules: Rules;
+  }) => {
+    if (payload.id) {
+      setCategories((prev) =>
+        prev.map((c) =>
+          c.id === payload.id ? { ...c, name: payload.name, color: payload.color } : c,
+        ),
+      );
+      setStatus(`Categoria „${payload.name}” actualizată`);
+    } else {
+      const created: StaffCategory = {
+        id: createCategoryId(),
+        name: payload.name,
+        color: payload.color,
+        rules: normalizeRules(payload.rules),
+      };
+      setCategories((prev) => [...prev, created]);
+      setActivePage(created.id);
+      setRulesEditCatId(created.id);
+      setNewMemberCatId(created.id);
+      setStatus(`Categoria „${created.name}” a fost creată`);
+    }
+  };
+
+  const handleDeleteCategory = (cat: StaffCategory) => {
+    if (categories.length <= 1) return;
+    const catStaffCount = staff.filter((m) => m.categoryId === cat.id).length;
+    setDialog({
+      title: "Șterge categoria",
+      message: `Sigur ștergi categoria „${cat.name}”${
+        catStaffCount > 0 ? ` și cele ${catStaffCount} persoane din ea` : ""
+      }?`,
+      confirmLabel: "Șterge categoria",
+      danger: true,
+      onConfirm: () => {
+        const removedIds = new Set(
+          staff.filter((m) => m.categoryId === cat.id).map((m) => m.id),
+        );
+        const nextSchedule: Schedule = {};
+        for (const [k, v] of Object.entries(schedule)) {
+          const sep = k.lastIndexOf(":");
+          if (sep > 0 && !removedIds.has(k.slice(0, sep))) nextSchedule[k] = v;
+        }
+        commit(nextSchedule, `Categoria „${cat.name}” a fost ștearsă`);
+        setStaff((s) => s.filter((m) => m.categoryId !== cat.id));
+        setCategories((prev) => prev.filter((c) => c.id !== cat.id));
+        if (activePage === cat.id) setActivePage("all");
+      },
+    });
+  };
+
+  const handleUpdateCategoryRules = (catId: string, nextRules: Rules) => {
+    const clean = normalizeRules(nextRules);
+    setCategories((prev) => prev.map((c) => (c.id === catId ? { ...c, rules: clean } : c)));
+    setStatus("Reguli salvate pentru categorie");
+  };
+
   const handleAddStaff = () => {
     const trimmed = newName.trim();
     if (!trimmed) return;
-    setStaff((s) => [...s, { id: createStaffId(), name: trimmed }]);
+    const targetCat = activeCategory?.id ?? newMemberCatId ?? categories[0]?.id;
+    if (!targetCat) return;
+    setStaff((s) => [...s, { id: createStaffId(), name: trimmed, categoryId: targetCat }]);
     setNewName("");
     setStatus(`${trimmed} adăugat în echipă`);
   };
@@ -340,9 +477,14 @@ export function ShiftManagerClient() {
     setStaff((s) => s.map((m) => (m.id === id ? { ...m, name } : m)));
   };
 
+  const handleChangeStaffCategory = (id: string, categoryId: string) => {
+    setStaff((s) => s.map((m) => (m.id === id ? { ...m, categoryId } : m)));
+    setStatus("Categorie actualizată");
+  };
+
   const handleRemoveStaff = (member: StaffMember) => {
     setDialog({
-      title: "Șterge asistent",
+      title: "Șterge persoană",
       message: `Sigur ștergi „${member.name}” din echipă? Turele colegilor din toate lunile rămân intacte.`,
       confirmLabel: "Șterge",
       danger: true,
@@ -368,15 +510,11 @@ export function ShiftManagerClient() {
     setStatus("Preferințe salvate local");
   };
 
-  const handleUpdateRules = (nextRules: Rules) => {
-    setRules(nextRules);
-    setStatus("Reguli salvate local");
-  };
-
   const handleExportCsv = () => {
     const rows = [
       [
-        "Asistent",
+        "Categorie",
+        "Nume",
         ...dates.map((d) => String(d.getDate())),
         "Ore totale",
         "Normă",
@@ -384,21 +522,27 @@ export function ShiftManagerClient() {
         "Concedii",
         "Ore sărbătoare",
       ],
-      ...staff.map((member) => {
-        const s = validation.stats[member.id];
-        return [
-          member.name,
-          ...dates.map((_, i) => schedule[shiftKey(member.id, i)] || ""),
-          String(s?.total ?? 0),
-          String(s?.targetHours ?? 0),
-          String(s?.n ?? 0),
-          String(s?.c ?? 0),
-          String(s?.premium ?? 0),
-        ];
-      }),
+      ...visibleCategories.flatMap((cat) =>
+        staff
+          .filter((m) => m.categoryId === cat.id)
+          .map((member) => {
+            const s = combinedStats[member.id];
+            return [
+              cat.name,
+              member.name,
+              ...dates.map((_, i) => schedule[shiftKey(member.id, i)] || ""),
+              String(s?.total ?? 0),
+              String(s?.targetHours ?? 0),
+              String(s?.n ?? 0),
+              String(s?.c ?? 0),
+              String(s?.premium ?? 0),
+            ];
+          }),
+      ),
     ];
+    const suffix = activeCategory ? `-${activeCategory.name}` : "-Toate";
     downloadFile(
-      `Program-${MONTHS[month]}-${year}.csv`,
+      `Program-${MONTHS[month]}-${year}${suffix}.csv`,
       `\uFEFF${rows.map((r) => r.map((x) => `"${String(x).replaceAll('"', '""')}"`).join(";")).join("\n")}`,
       "text/csv;charset=utf-8",
     );
@@ -412,13 +556,14 @@ export function ShiftManagerClient() {
     reader.onload = () => {
       try {
         const result = parseBackupJson(String(reader.result));
-        saveStaffAndRules(localStorage, result.staff, result.rules);
+        saveCategoriesAndStaff(localStorage, result.categories, result.staff);
         for (const [mKey, data] of Object.entries(result.importedMonths)) {
           const [yStr, mStr] = mKey.split("-");
           saveMonthData(localStorage, Number(yStr), Number(mStr), data);
         }
+        setCategories(result.categories);
         setStaff(result.staff);
-        setRules(result.rules);
+        setActivePage("all");
         const targetId = monthKey(result.targetYear, result.targetMonth);
         const importedActive = result.importedMonths[targetId];
         if (result.targetYear === year && result.targetMonth === month && importedActive) {
@@ -438,7 +583,7 @@ export function ShiftManagerClient() {
       } catch {
         setDialog({
           title: "Import eșuat",
-          message: "Fișierul selectat nu este o copie ShiftManager validă (v2 sau v3).",
+          message: "Fișierul selectat nu este o copie ShiftManager validă (v2, v3 sau v4).",
           infoOnly: true,
         });
       }
@@ -447,22 +592,44 @@ export function ShiftManagerClient() {
     e.target.value = "";
   };
 
-  const handleClearMonth = () => {
+  const handleClearScope = () => {
+    const scopeName = activeCategory
+      ? `categoria „${activeCategory.name}”`
+      : `toate categoriile`;
     setDialog({
-      title: "Șterge luna curentă",
-      message: `Sigur ștergi toate turele din ${MONTHS[month]} ${year}? Poți reveni cu Undo (↶).`,
-      confirmLabel: "Șterge toate turele",
+      title: "Șterge turele lunii",
+      message: `Sigur ștergi turele din ${MONTHS[month]} ${year} pentru ${scopeName}? Poți reveni cu Undo (↶).`,
+      confirmLabel: "Șterge turele",
       danger: true,
-      onConfirm: () => commit({}, "Turele lunii au fost șterse"),
+      onConfirm: () => {
+        if (!activeCategory) {
+          commit({}, "Turele lunii au fost șterse");
+          return;
+        }
+        const catIds = new Set(
+          staff.filter((m) => m.categoryId === activeCategory.id).map((m) => m.id),
+        );
+        const next: Schedule = {};
+        for (const [k, v] of Object.entries(schedule)) {
+          const sep = k.lastIndexOf(":");
+          if (sep > 0 && !catIds.has(k.slice(0, sep))) next[k] = v;
+        }
+        commit(next, `Turele pentru ${activeCategory.name} au fost șterse`);
+      },
     });
   };
 
   const getPref = (id: string): Preference => prefs[id] ?? EMPTY_PREFERENCE;
+  const activeTheme = activeCategory ? CATEGORY_THEMES[activeCategory.color] : null;
+  const normHoursForActive = activeCategory
+    ? Math.round((workingDays * 8) / activeCategory.rules.shiftHours) *
+      activeCategory.rules.shiftHours
+    : workingDays * 8;
 
   return (
     <div className="min-h-screen flex flex-col">
       {/* Top Navbar */}
-      <header className="no-print sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur">
+      <header className="no-print sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between px-4 sm:px-8">
           <div className="flex items-center gap-3">
             <div className="grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-blue-500 to-indigo-700 text-lg font-black text-white shadow-md shadow-blue-600/25">
@@ -472,11 +639,11 @@ export function ShiftManagerClient() {
               <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
                 Shift<span className="text-blue-600">Manager</span>{" "}
                 <span className="ml-1 rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-700">
-                  Web · Local
+                  Web · Multi-Categorii
                 </span>
               </h1>
               <p className="text-xs text-slate-500">
-                Planificare inteligentă a turelor medicale · date private salvate în browserul tău
+                Planificare pe specialități cu reguli separate · date private salvate în browserul tău
               </p>
             </div>
           </div>
@@ -484,6 +651,85 @@ export function ShiftManagerClient() {
           <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-medium text-slate-600">
             <span className="h-2 w-2 rounded-full bg-emerald-500" />
             <span>{status}</span>
+          </div>
+        </div>
+
+        {/* Multi-Page Category Navigation Bar */}
+        <div className="border-t border-slate-100 bg-slate-50/80">
+          <div className="mx-auto flex max-w-[1600px] items-center gap-2 overflow-x-auto px-4 py-2.5 sm:px-8">
+            <button
+              type="button"
+              onClick={() => setActivePage("all")}
+              className={`flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-1.5 text-xs font-bold transition ${
+                activePage === "all"
+                  ? "border-slate-900 bg-slate-900 text-white shadow-sm"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              <span>Toate categoriile</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                  activePage === "all" ? "bg-white/20 text-white" : "bg-slate-100 text-slate-500"
+                }`}
+              >
+                {staff.length}
+              </span>
+            </button>
+
+            <span className="h-5 w-px shrink-0 bg-slate-200" />
+
+            {categories.map((cat) => {
+              const t = CATEGORY_THEMES[cat.color];
+              const isSelected = activePage === cat.id;
+              const count = staff.filter((m) => m.categoryId === cat.id).length;
+              return (
+                <div key={cat.id} className="flex shrink-0 items-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivePage(cat.id);
+                      setRulesEditCatId(cat.id);
+                      setNewMemberCatId(cat.id);
+                    }}
+                    className={`flex items-center gap-2 rounded-l-xl border px-3 py-1.5 text-xs font-bold transition ${
+                      isSelected ? t.tabActive : t.tabInactive
+                    }`}
+                  >
+                    <span
+                      className={`h-2.5 w-2.5 rounded-full ${isSelected ? "bg-white" : t.dot}`}
+                    />
+                    <span>{cat.name}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                        isSelected ? "bg-white/20 text-white" : "bg-white/70 text-slate-600"
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    title={`Editează categoria ${cat.name}`}
+                    onClick={() => setCategoryModal({ open: true, editing: cat })}
+                    className={`rounded-r-xl border border-l-0 px-2 py-1.5 text-xs font-bold transition ${
+                      isSelected
+                        ? `${t.tabActive} opacity-90 hover:opacity-100`
+                        : `${t.tabInactive} opacity-75 hover:opacity-100`
+                    }`}
+                  >
+                    ✎
+                  </button>
+                </div>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => setCategoryModal({ open: true, editing: null })}
+              className="ml-auto flex shrink-0 items-center gap-1 rounded-xl border border-dashed border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 hover:border-blue-400 hover:text-blue-700"
+            >
+              + Categorie nouă
+            </button>
           </div>
         </div>
       </header>
@@ -500,12 +746,15 @@ export function ShiftManagerClient() {
             >
               ‹
             </button>
-            <div className="min-w-[190px] text-center">
+            <div className="min-w-[210px] text-center">
               <h2 className="text-xl font-bold text-slate-900">
                 {MONTHS[month]} {year}
               </h2>
               <p className="text-xs text-slate-500">
-                {workingDays} zile lucrătoare · normă {baseTargetShifts * 12}h
+                {workingDays} zile lucrătoare ·{" "}
+                {activeCategory
+                  ? `${activeCategory.name} · normă ${normHoursForActive}h (${activeCategory.rules.shiftHours}h/tură)`
+                  : `${categories.length} categorii · grafic comun`}
               </p>
             </div>
             <button
@@ -560,9 +809,11 @@ export function ShiftManagerClient() {
             <button
               type="button"
               onClick={handleGenerate}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm shadow-blue-600/30 hover:bg-blue-700"
+              className={`rounded-lg px-4 py-2 text-xs font-bold text-white shadow-sm transition ${
+                activeTheme ? activeTheme.primaryBtn : "bg-blue-600 hover:bg-blue-700 shadow-blue-600/30"
+              }`}
             >
-              ✦ Generează
+              ✦ {activeCategory ? `Generează (${activeCategory.name})` : "Generează tot"}
             </button>
           </div>
         </section>
@@ -625,10 +876,10 @@ export function ShiftManagerClient() {
             <div className="mb-4 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  Personal și preferințe — {MONTHS[month]} {year}
+                  Personal și preferințe — {activeCategory ? activeCategory.name : "Toate categoriile"} ({MONTHS[month]} {year})
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Preferințele sunt salvate separat pentru fiecare lună în browserul tău
+                  Preferințele sunt salvate separat pe fiecare lună · Poți muta persoane între categorii
                 </p>
               </div>
               <button
@@ -641,18 +892,30 @@ export function ShiftManagerClient() {
             </div>
 
             <div className="space-y-2">
-              {staff.map((member) => {
+              {visibleStaff.map((member) => {
                 const pref = getPref(member.id);
+                const cat = staffCategoryMap.get(member.categoryId);
                 return (
                   <div
                     key={member.id}
-                    className="grid grid-cols-1 items-center gap-2 rounded-xl border border-slate-200 p-2.5 md:grid-cols-[1.2fr_1fr_1fr_0.8fr_auto]"
+                    className="grid grid-cols-1 items-center gap-2 rounded-xl border border-slate-200 p-2.5 md:grid-cols-[1.1fr_1fr_0.9fr_0.9fr_0.75fr_auto]"
                   >
                     <input
                       value={member.name}
                       onChange={(e) => handleRenameStaff(member.id, e.target.value)}
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-900"
                     />
+                    <select
+                      value={member.categoryId}
+                      onChange={(e) => handleChangeStaffCategory(member.id, e.target.value)}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                    >
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
                     <input
                       key={`u-${member.id}-${year}-${month}-${pref.unavailable.join(",")}`}
                       placeholder="Indisponibil: ex. 3, 12"
@@ -685,11 +948,12 @@ export function ShiftManagerClient() {
                           preferredShift: e.target.value as Preference["preferredShift"],
                         })
                       }
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800"
+                      disabled={!cat?.rules.hasNights}
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 disabled:opacity-50"
                     >
                       <option value="any">Tură: Oricare</option>
                       <option value="D">Tură: Zi</option>
-                      <option value="N">Tură: Noapte</option>
+                      {cat?.rules.hasNights && <option value="N">Tură: Noapte</option>}
                     </select>
                     <button
                       type="button"
@@ -703,14 +967,27 @@ export function ShiftManagerClient() {
               })}
             </div>
 
-            <div className="mt-4 flex gap-2 border-t border-slate-200 pt-4">
+            <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-200 pt-4">
               <input
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleAddStaff()}
-                placeholder="Nume asistent nou"
-                className="w-64 rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900"
+                placeholder="Nume persoană nouă"
+                className="w-60 rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900"
               />
+              {!activeCategory && (
+                <select
+                  value={newMemberCatId}
+                  onChange={(e) => setNewMemberCatId(e.target.value)}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800"
+                >
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              )}
               <button
                 type="button"
                 onClick={handleAddStaff}
@@ -722,42 +999,130 @@ export function ShiftManagerClient() {
           </section>
         )}
 
-        {panel === "rules" && (
+        {panel === "rules" && rulesTargetCategory && (
           <section className="no-print mb-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Necesar și reguli</h3>
-                <p className="text-xs text-slate-500">Valorile sunt folosite la generare și validare</p>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Reguli de lucru — {rulesTargetCategory.name}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Fiecare categorie are propriul tip de program, ore pe tură și limite de acoperire
+                </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setPanel(null)}
-                className="grid h-7 w-7 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200"
-              >
-                ×
-              </button>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {RULE_FIELDS.map(([label, key]) => (
-                <label
-                  key={key}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-medium text-slate-600"
+              <div className="flex items-center gap-2">
+                {!activeCategory && (
+                  <select
+                    value={rulesTargetCategory.id}
+                    onChange={(e) => setRulesEditCatId(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800"
+                  >
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPanel(null)}
+                  className="grid h-7 w-7 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200"
                 >
-                  <span>{label}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={15}
-                    value={rules[key]}
-                    onChange={(e) => {
-                      const v = Number.parseInt(e.target.value, 10);
-                      const clamped = Number.isNaN(v) ? 0 : Math.max(0, Math.min(15, v));
-                      handleUpdateRules({ ...rules, [key]: clamped });
-                    }}
-                    className="w-14 rounded-md border border-slate-200 px-2 py-1 text-center font-bold text-slate-900"
-                  />
-                </label>
-              ))}
+                  ×
+                </button>
+              </div>
+            </div>
+
+            {/* Schedule Mode Toggles */}
+            <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
+                <span className="font-semibold text-slate-700">Durată tură de zi</span>
+                <select
+                  value={rulesTargetCategory.rules.shiftHours}
+                  onChange={(e) =>
+                    handleUpdateCategoryRules(rulesTargetCategory.id, {
+                      ...rulesTargetCategory.rules,
+                      shiftHours: Number(e.target.value) === 8 ? 8 : 12,
+                    })
+                  }
+                  className="rounded-md border border-slate-200 bg-white px-2 py-1 font-bold text-slate-900"
+                >
+                  <option value={12}>12 ore (07–19)</option>
+                  <option value={8}>8 ore (07–15)</option>
+                </select>
+              </div>
+
+              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
+                <span className="font-semibold text-slate-700">Include ture de noapte (N)</span>
+                <input
+                  type="checkbox"
+                  checked={rulesTargetCategory.rules.hasNights}
+                  onChange={(e) =>
+                    handleUpdateCategoryRules(rulesTargetCategory.id, {
+                      ...rulesTargetCategory.rules,
+                      hasNights: e.target.checked,
+                      nightMin: e.target.checked ? Math.max(1, rulesTargetCategory.rules.nightMin) : 0,
+                      nightMax: e.target.checked ? Math.max(1, rulesTargetCategory.rules.nightMax) : 0,
+                      monthlyNights: e.target.checked
+                        ? Math.max(4, rulesTargetCategory.rules.monthlyNights)
+                        : 0,
+                      weeklyNights: e.target.checked
+                        ? Math.max(2, rulesTargetCategory.rules.weeklyNights)
+                        : 0,
+                    })
+                  }
+                  className="h-4 w-4 accent-blue-600"
+                />
+              </label>
+
+              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
+                <span className="font-semibold text-slate-700">Permite zile consecutive (D→D)</span>
+                <input
+                  type="checkbox"
+                  checked={rulesTargetCategory.rules.allowConsecutiveDays}
+                  onChange={(e) =>
+                    handleUpdateCategoryRules(rulesTargetCategory.id, {
+                      ...rulesTargetCategory.rules,
+                      allowConsecutiveDays: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 accent-blue-600"
+                />
+              </label>
+            </div>
+
+            {/* Numeric Rules Grid */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {NUMERIC_RULE_FIELDS.map(([label, key, isNightField]) => {
+                const disabled = isNightField && !rulesTargetCategory.rules.hasNights;
+                return (
+                  <label
+                    key={key}
+                    className={`flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-medium text-slate-600 ${
+                      disabled ? "opacity-45" : ""
+                    }`}
+                  >
+                    <span>{label}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={15}
+                      disabled={disabled}
+                      value={Number(rulesTargetCategory.rules[key])}
+                      onChange={(e) => {
+                        const v = Number.parseInt(e.target.value, 10);
+                        const clamped = Number.isNaN(v) ? 0 : Math.max(0, Math.min(15, v));
+                        handleUpdateCategoryRules(rulesTargetCategory.id, {
+                          ...rulesTargetCategory.rules,
+                          [key]: clamped,
+                        });
+                      }}
+                      className="w-14 rounded-md border border-slate-200 px-2 py-1 text-center font-bold text-slate-900"
+                    />
+                  </label>
+                );
+              })}
             </div>
           </section>
         )}
@@ -768,7 +1133,7 @@ export function ShiftManagerClient() {
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Statistici lunare</h3>
                 <p className="text-xs text-slate-500">
-                  Ore lucrate, normă ajustată la concedii și ore de sărbătoare
+                  Ore lucrate, normă ajustată la concedii și ore de sărbătoare per categorie
                 </p>
               </div>
               <button
@@ -780,13 +1145,15 @@ export function ShiftManagerClient() {
               </button>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {staff.map((m) => {
-                const s = validation.stats[m.id];
+              {visibleStaff.map((m) => {
+                const s = combinedStats[m.id];
+                const cat = staffCategoryMap.get(m.categoryId);
+                const t = cat ? CATEGORY_THEMES[cat.color] : CATEGORY_THEMES.blue;
                 if (!s) return null;
                 return (
                   <div key={m.id} className="rounded-xl border border-slate-200 p-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-900">{m.name}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-bold text-slate-900">{m.name}</span>
                       <span
                         className={`text-xs font-bold ${s.diff === 0 ? "text-emerald-600" : "text-rose-600"}`}
                       >
@@ -794,11 +1161,18 @@ export function ShiftManagerClient() {
                         {s.diff}h
                       </span>
                     </div>
+                    {cat && (
+                      <span className={`mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${t.badge}`}>
+                        {cat.name}
+                      </span>
+                    )}
                     <div className="mt-1 text-base font-extrabold text-slate-800">
                       {s.total}h <span className="text-xs font-normal text-slate-400">/ {s.targetHours}h</span>
                     </div>
                     <div className="mt-1 text-[11px] text-slate-500">
-                      {s.d} zile · {s.n}/{s.targetNights} nopți · {s.c} concedii · ★ {s.premium}h
+                      {s.d} zile ({cat?.rules.shiftHours ?? 12}h) ·{" "}
+                      {cat?.rules.hasNights ? `${s.n}/${s.targetNights} nopți · ` : ""}
+                      {s.c} concedii · ★ {s.premium}h
                     </div>
                   </div>
                 );
@@ -814,8 +1188,20 @@ export function ShiftManagerClient() {
               ☀
             </span>
             <div>
-              <div className="text-xs font-bold text-slate-900">07:00 — 19:00</div>
-              <div className="text-[11px] text-slate-500">Zi → Noapte permis (24h)</div>
+              <div className="text-xs font-bold text-slate-900">
+                {activeCategory
+                  ? activeCategory.rules.shiftHours === 8
+                    ? "07:00 — 15:00 (8h)"
+                    : "07:00 — 19:00 (12h)"
+                  : "Reguli distincte pe categorii"}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {activeCategory
+                  ? activeCategory.rules.allowConsecutiveDays
+                    ? "Zile consecutive permise"
+                    : "Zi → Noapte permis (24h)"
+                  : `${categories.length} specialități active în grafic`}
+              </div>
             </div>
           </div>
 
@@ -824,9 +1210,15 @@ export function ShiftManagerClient() {
               ☾
             </span>
             <div>
-              <div className="text-xs font-bold text-slate-900">19:00 — 07:00</div>
+              <div className="text-xs font-bold text-slate-900">
+                {activeCategory && !activeCategory.rules.hasNights
+                  ? "Fără ture de noapte"
+                  : "19:00 — 07:00 (Noapte)"}
+              </div>
               <div className="text-[11px] text-slate-500">
-                După noapte: 2 zile libere · Max {rules.monthlyNights}/lună
+                {activeCategory && !activeCategory.rules.hasNights
+                  ? "Categoria lucrează exclusiv pe ture de zi"
+                  : "După noapte: 2 zile libere obligatoriu"}
               </div>
             </div>
           </div>
@@ -844,55 +1236,59 @@ export function ShiftManagerClient() {
           <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
             <span
               className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg text-base font-bold ${
-                validation.warnings.length
+                combinedWarnings.length
                   ? "bg-rose-50 text-rose-600"
                   : "bg-emerald-50 text-emerald-600"
               }`}
             >
-              {validation.warnings.length ? "!" : "✓"}
+              {combinedWarnings.length ? "!" : "✓"}
             </span>
             <div className="min-w-0">
               <div className="text-xs font-bold text-slate-900">
-                {validation.warnings.length
-                  ? `${validation.warnings.length} atenționări`
+                {combinedWarnings.length
+                  ? `${combinedWarnings.length} atenționări`
                   : "Program valid"}
               </div>
               <div
                 className="truncate text-[11px] text-slate-500"
-                title={validation.warnings.join("\n")}
+                title={combinedWarnings.join("\n")}
               >
-                {validation.warnings[0] || "Toate regulile sunt respectate"}
+                {combinedWarnings[0] || "Toate regulile sunt respectate"}
               </div>
             </div>
           </div>
         </section>
 
-        {/* Calendar Table */}
+        {/* Unified / Per-Category Calendar Table */}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
           <div className="no-print flex flex-wrap items-center gap-4 border-b border-slate-200 px-4 py-2.5 text-[11px] text-slate-600">
+            {visibleCategories.map((cat) => (
+              <span key={cat.id} className="flex items-center gap-1.5 font-semibold">
+                <i className={`inline-block h-2.5 w-2.5 rounded-sm ${CATEGORY_THEMES[cat.color].dot}`} />
+                {cat.name}
+              </span>
+            ))}
+            <span className="h-3.5 w-px bg-slate-200" />
             <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-blue-500" /> Zi
+              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-500" /> Noapte (N)
             </span>
             <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-500" /> Noapte
-            </span>
-            <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Concediu
+              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Concediu (C)
             </span>
             <span className="flex items-center gap-1.5">
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-rose-500" /> Problemă
             </span>
             <span className="ml-auto text-slate-400">
-              Click: D → N → C → liber · trage pentru mutare
+              Click: D → {activeCategory && !activeCategory.rules.hasNights ? "C → liber" : "N → C → liber"} · trage pentru mutare
             </span>
           </div>
 
-          <div className="print-table-wrap max-h-[calc(100vh-320px)] overflow-auto">
+          <div className="print-table-wrap max-h-[calc(100vh-340px)] overflow-auto">
             <table className="w-full min-w-[1180px] border-separate border-spacing-0 text-center text-[11px]">
               <thead>
                 <tr>
-                  <th className="sticky left-0 top-0 z-20 min-w-[160px] border-b border-r border-slate-200 bg-slate-50 px-3 py-2.5 text-left font-bold text-slate-700">
-                    Asistent
+                  <th className="sticky left-0 top-0 z-20 min-w-[175px] border-b border-r border-slate-200 bg-slate-50 px-3 py-2.5 text-left font-bold text-slate-700">
+                    Personal
                   </th>
                   {dates.map((d, i) => {
                     const holiday = holidays[iso(year, month, i + 1)];
@@ -928,153 +1324,224 @@ export function ShiftManagerClient() {
               </thead>
 
               <tbody>
-                {staff.map((member) => {
-                  const s = validation.stats[member.id];
-                  const memberPref = prefs[member.id];
-                  const initials = member.name
-                    .split(" ")
-                    .filter(Boolean)
-                    .map((x) => x[0])
-                    .join("")
-                    .slice(0, 2)
-                    .toUpperCase();
+                {visibleCategories.map((cat) => {
+                  const catTheme = CATEGORY_THEMES[cat.color];
+                  const catStaff = staff.filter((m) => m.categoryId === cat.id);
+                  const catVal = validationsByCategory[cat.id];
 
                   return (
-                    <tr key={member.id} className="hover:bg-slate-50/50">
-                      <th className="sticky left-0 z-10 border-b border-r border-slate-200 bg-white px-3 py-2 text-left font-semibold text-slate-800">
-                        <span className="mr-2 inline-grid h-7 w-7 place-items-center rounded-lg bg-blue-50 text-[10px] font-extrabold text-blue-700">
-                          {initials || "?"}
-                        </span>
-                        {member.name}
-                      </th>
+                    <Fragment key={cat.id}>
+                      {/* Category Group Banner Row */}
+                      <tr>
+                        <td
+                          colSpan={dates.length + 4}
+                          className={`px-3 py-2 text-left ${catTheme.groupRow}`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className={`flex items-center gap-2 text-xs font-extrabold ${catTheme.groupText}`}>
+                              <span className={`h-2.5 w-2.5 rounded-full ${catTheme.dot}`} />
+                              <span>{cat.name}</span>
+                              <span className="font-medium opacity-75">
+                                ({catStaff.length} pers. · {cat.rules.shiftHours}h/tură ·{" "}
+                                {cat.rules.hasNights
+                                  ? `zi ${cat.rules.weekdayDayMin}–${cat.rules.weekdayDayMax}, noapte ${cat.rules.nightMin}–${cat.rules.nightMax}`
+                                  : `doar zi ${cat.rules.weekdayDayMin}–${cat.rules.weekdayDayMax}`}
+                                )
+                              </span>
+                            </div>
+                            {activePage === "all" && (
+                              <button
+                                type="button"
+                                onClick={() => setActivePage(cat.id)}
+                                className={`no-print rounded-md bg-white/80 px-2 py-0.5 text-[10px] font-bold ${catTheme.groupText} hover:bg-white`}
+                              >
+                                Deschide pagina →
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
 
-                      {dates.map((d, i) => {
-                        const k = shiftKey(member.id, i);
-                        const shift = schedule[k];
-                        const problem = validation.cellWarnings[k]?.join("\n");
-                        const isUnavail = Boolean(memberPref?.unavailable.includes(i + 1));
-                        const isPref = Boolean(memberPref?.preferred.includes(i + 1));
-                        const holiday = holidays[iso(year, month, i + 1)];
-                        const special = isSpecialMoment(d, holidays);
+                      {catStaff.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={dates.length + 4}
+                            className="border-b border-slate-100 py-4 text-xs text-slate-400"
+                          >
+                            Nicio persoană în categoria „{cat.name}”. Apasă pe „Personal” pentru a adăuga.
+                          </td>
+                        </tr>
+                      )}
 
-                        const tips = [
-                          problem,
-                          isUnavail ? "Zi indisponibilă" : "",
-                          isPref ? "Zi preferată" : "",
-                          holiday,
-                        ].filter(Boolean);
-
-                        const shiftStyle =
-                          shift === "D"
-                            ? "border border-blue-200 bg-blue-50 text-blue-700"
-                            : shift === "N"
-                              ? "border border-violet-200 bg-violet-50 text-violet-700"
-                              : shift === "C"
-                                ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
-                                : "bg-transparent hover:bg-slate-100";
+                      {catStaff.map((member) => {
+                        const s = combinedStats[member.id];
+                        const memberPref = prefs[member.id];
+                        const initials = member.name
+                          .split(" ")
+                          .filter(Boolean)
+                          .map((x) => x[0])
+                          .join("")
+                          .slice(0, 2)
+                          .toUpperCase();
 
                         return (
-                          <td
-                            key={i}
-                            title={tips.join("\n")}
-                            onDragOver={(e) => e.preventDefault()}
-                            onDrop={() => handleDrop(k)}
-                            className={`relative border-b border-r border-slate-100 p-1 ${
-                              special ? "bg-amber-50/60" : ""
-                            } ${isUnavail ? "cell-unavail-pattern" : ""} ${
-                              !isUnavail && isPref ? "border-b-2 border-b-emerald-400" : ""
-                            } ${problem ? "ring-2 ring-inset ring-rose-500" : ""}`}
-                          >
-                            <button
-                              type="button"
-                              draggable={Boolean(shift && shift !== "C")}
-                              onDragStart={() => setDragKey(k)}
-                              onClick={() => handleCycle(member.id, i)}
-                              className={`h-8 w-8 rounded-lg text-xs font-extrabold transition ${shiftStyle}`}
+                          <tr key={member.id} className="hover:bg-slate-50/50">
+                            <th className="sticky left-0 z-10 border-b border-r border-slate-200 bg-white px-3 py-2 text-left font-semibold text-slate-800">
+                              <span
+                                className={`mr-2 inline-grid h-7 w-7 place-items-center rounded-lg text-[10px] font-extrabold ${catTheme.avatar}`}
+                              >
+                                {initials || "?"}
+                              </span>
+                              {member.name}
+                            </th>
+
+                            {dates.map((d, i) => {
+                              const k = shiftKey(member.id, i);
+                              const shift = schedule[k];
+                              const problem = combinedCellWarnings[k]?.join("\n");
+                              const isUnavail = Boolean(memberPref?.unavailable.includes(i + 1));
+                              const isPref = Boolean(memberPref?.preferred.includes(i + 1));
+                              const holiday = holidays[iso(year, month, i + 1)];
+                              const special = isSpecialMoment(d, holidays);
+
+                              const tips = [
+                                problem,
+                                isUnavail ? "Zi indisponibilă" : "",
+                                isPref ? "Zi preferată" : "",
+                                holiday,
+                              ].filter(Boolean);
+
+                              const shiftStyle =
+                                shift === "D"
+                                  ? catTheme.dayShift
+                                  : shift === "N"
+                                    ? "border border-violet-200 bg-violet-50 text-violet-700"
+                                    : shift === "C"
+                                      ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
+                                      : "bg-transparent hover:bg-slate-100";
+
+                              return (
+                                <td
+                                  key={i}
+                                  title={tips.join("\n")}
+                                  onDragOver={(e) => e.preventDefault()}
+                                  onDrop={() => handleDrop(k)}
+                                  className={`relative border-b border-r border-slate-100 p-1 ${
+                                    special ? "bg-amber-50/60" : ""
+                                  } ${isUnavail ? "cell-unavail-pattern" : ""} ${
+                                    !isUnavail && isPref ? "border-b-2 border-b-emerald-400" : ""
+                                  } ${problem ? "ring-2 ring-inset ring-rose-500" : ""}`}
+                                >
+                                  <button
+                                    type="button"
+                                    draggable={Boolean(shift && shift !== "C")}
+                                    onDragStart={() => setDragKey(k)}
+                                    onClick={() => handleCycle(member, i)}
+                                    className={`h-8 w-8 rounded-lg text-xs font-extrabold transition ${shiftStyle}`}
+                                  >
+                                    {shift || ""}
+                                  </button>
+                                </td>
+                              );
+                            })}
+
+                            <td
+                              className="border-b border-r border-slate-100 bg-slate-50/60 px-1.5"
+                              title={s ? `Normă: ${s.targetHours}h` : ""}
                             >
-                              {shift || ""}
-                            </button>
-                          </td>
+                              <div className="font-bold text-slate-800">{s?.total ?? 0}h</div>
+                              <div
+                                className={`text-[10px] ${
+                                  s && s.diff !== 0 ? "font-bold text-rose-600" : "text-slate-400"
+                                }`}
+                              >
+                                {s && s.diff > 0 ? "+" : ""}
+                                {s?.diff ?? 0}h
+                              </div>
+                            </td>
+                            <td className="border-b border-r border-slate-100 bg-slate-50/60 px-1.5 font-bold">
+                              {cat.rules.hasNights ? (
+                                <span
+                                  className={
+                                    s && s.n !== s.targetNights ? "text-rose-600" : "text-slate-700"
+                                  }
+                                >
+                                  {s?.n ?? 0}/{s?.targetNights ?? 0}
+                                </span>
+                              ) : (
+                                <span className="text-slate-300">—</span>
+                              )}
+                            </td>
+                            <td className="border-b border-slate-100 bg-amber-50/50 px-1.5 font-bold text-amber-700">
+                              {s?.premium ?? 0}h
+                            </td>
+                          </tr>
                         );
                       })}
 
-                      <td
-                        className="border-b border-r border-slate-100 bg-slate-50/60 px-1.5"
-                        title={s ? `Normă: ${s.targetHours}h` : ""}
-                      >
-                        <div className="font-bold text-slate-800">{s?.total ?? 0}h</div>
-                        <div
-                          className={`text-[10px] ${s && s.diff !== 0 ? "font-bold text-rose-600" : "text-slate-400"}`}
-                        >
-                          {s && s.diff > 0 ? "+" : ""}
-                          {s?.diff ?? 0}h
-                        </div>
-                      </td>
-                      <td className="border-b border-r border-slate-100 bg-slate-50/60 px-1.5 font-bold">
-                        <span className={s && s.n !== s.targetNights ? "text-rose-600" : "text-slate-700"}>
-                          {s?.n ?? 0}/{s?.targetNights ?? 0}
-                        </span>
-                      </td>
-                      <td className="border-b border-slate-100 bg-amber-50/50 px-1.5 font-bold text-amber-700">
-                        {s?.premium ?? 0}h
-                      </td>
-                    </tr>
+                      {/* Per-Category Daily Coverage Summary Row */}
+                      {catVal && (
+                        <tr>
+                          <th className="sticky left-0 z-10 border-b-2 border-r border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-[10px] font-bold text-slate-600">
+                            Acoperire {cat.name.split(" ")[0]} (☀{cat.rules.hasNights ? " / ☾" : ""})
+                          </th>
+                          {catVal.dayCoverage.map((cov) => (
+                            <td
+                              key={cov.dayIndex}
+                              title={`${cat.name} · Ziua ${cov.dayIndex + 1}: ${cov.d} zi (${cov.minD}–${cov.maxD})${
+                                cat.rules.hasNights
+                                  ? `, ${cov.n} noapte (${cov.minN}–${cov.maxN})`
+                                  : ""
+                              }`}
+                              className="border-b-2 border-r border-slate-200 bg-slate-50 px-0.5 py-1"
+                            >
+                              <span
+                                className={`block rounded text-[10px] font-bold ${
+                                  cov.dayOk
+                                    ? "bg-emerald-50 text-emerald-700"
+                                    : "bg-rose-100 text-rose-700"
+                                }`}
+                              >
+                                ☀{cov.d}
+                              </span>
+                              {cat.rules.hasNights && (
+                                <span
+                                  className={`mt-0.5 block rounded text-[10px] font-bold ${
+                                    cov.nightOk
+                                      ? "bg-emerald-50 text-emerald-700"
+                                      : "bg-rose-100 text-rose-700"
+                                  }`}
+                                >
+                                  ☾{cov.n}
+                                </span>
+                              )}
+                            </td>
+                          ))}
+                          <td
+                            colSpan={3}
+                            className="border-b-2 border-slate-200 bg-slate-100 text-[11px] font-bold text-slate-600"
+                          >
+                            {catVal.dayCoverage.filter((c) => c.dayOk && c.nightOk).length}/
+                            {catVal.dayCoverage.length} zile OK
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   );
                 })}
               </tbody>
-
-              <tfoot>
-                <tr>
-                  <th className="sticky bottom-0 left-0 z-20 border-r border-t-2 border-slate-200 bg-slate-50 px-3 py-2 text-left text-[11px] font-bold text-slate-600">
-                    Acoperire (☀ / ☾)
-                  </th>
-                  {validation.dayCoverage.map((cov) => (
-                    <td
-                      key={cov.dayIndex}
-                      title={`Ziua ${cov.dayIndex + 1}: ${cov.d} zi (${cov.minD}–${cov.maxD}), ${cov.n} noapte (${cov.minN}–${cov.maxN})`}
-                      className="sticky bottom-0 z-10 border-r border-t-2 border-slate-200 bg-slate-50 px-0.5 py-1"
-                    >
-                      <span
-                        className={`block rounded text-[10px] font-bold ${
-                          cov.dayOk
-                            ? "bg-emerald-50 text-emerald-700"
-                            : "bg-rose-100 text-rose-700"
-                        }`}
-                      >
-                        ☀{cov.d}
-                      </span>
-                      <span
-                        className={`mt-0.5 block rounded text-[10px] font-bold ${
-                          cov.nightOk
-                            ? "bg-emerald-50 text-emerald-700"
-                            : "bg-rose-100 text-rose-700"
-                        }`}
-                      >
-                        ☾{cov.n}
-                      </span>
-                    </td>
-                  ))}
-                  <td
-                    colSpan={3}
-                    className="sticky bottom-0 z-10 border-t-2 border-slate-200 bg-slate-100 text-xs font-bold text-slate-600"
-                  >
-                    {validation.dayCoverage.filter((c) => c.dayOk && c.nightOk).length}/
-                    {validation.dayCoverage.length} zile OK
-                  </td>
-                </tr>
-              </tfoot>
             </table>
           </div>
         </section>
 
         {/* Warnings Accordion */}
-        {validation.warnings.length > 0 && (
+        {combinedWarnings.length > 0 && (
           <details className="no-print mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
             <summary className="cursor-pointer font-bold">
-              Vezi toate cele {validation.warnings.length} atenționări
+              Vezi toate cele {combinedWarnings.length} atenționări
             </summary>
             <ul className="mt-2 list-disc columns-1 space-y-1 pl-5 md:columns-2">
-              {validation.warnings.slice(0, 80).map((w, i) => (
+              {combinedWarnings.slice(0, 80).map((w, i) => (
                 <li key={i}>{w}</li>
               ))}
             </ul>
@@ -1097,12 +1564,23 @@ export function ShiftManagerClient() {
         </div>
         <button
           type="button"
-          onClick={handleClearMonth}
+          onClick={handleClearScope}
           className="font-semibold text-rose-600 hover:underline"
         >
-          Șterge luna
+          {activeCategory ? `Șterge luna (${activeCategory.name})` : "Șterge luna"}
         </button>
       </footer>
+
+      {/* Category Create/Edit Modal */}
+      {categoryModal.open && (
+        <CategoryModal
+          initial={categoryModal.editing}
+          canDelete={categories.length > 1}
+          onSave={handleSaveCategory}
+          onDelete={handleDeleteCategory}
+          onClose={() => setCategoryModal({ open: false })}
+        />
+      )}
 
       {/* Confirmation Modal */}
       {dialog && (
