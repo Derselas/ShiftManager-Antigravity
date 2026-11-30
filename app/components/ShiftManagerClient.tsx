@@ -1271,6 +1271,14 @@ export function ShiftManagerClient() {
             ))}
             <span className="h-3.5 w-px bg-slate-200" />
             <span className="flex items-center gap-1.5">
+              <i
+                className={`inline-block h-2.5 w-2.5 rounded-sm ${
+                  activeTheme ? activeTheme.dot : "bg-blue-500"
+                }`}
+              />{" "}
+              Zi (Z)
+            </span>
+            <span className="flex items-center gap-1.5">
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-500" /> Noapte (N)
             </span>
             <span className="flex items-center gap-1.5">
