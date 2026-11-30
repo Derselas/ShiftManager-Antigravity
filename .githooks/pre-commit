@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+# Nu incrementa la primul commit (inițial) sau dacă SKIP_VERSION_BUMP=1
+if [ "$SKIP_VERSION_BUMP" = "1" ] || ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+  exit 0
+fi
+
+# Incrementează automat patch-ul versiunii (ex. 1.0.0 -> 1.0.1) și adaugă în commit
+node scripts/bump-version.mjs patch
+git add package.json lib/version.ts
