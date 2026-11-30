@@ -1,4 +1,4 @@
-export type Shift = "D" | "N" | "C";
+export type Shift = "Z" | "N" | "C" | "L";
 
 export type CategoryColor = "blue" | "green" | "lightblue" | "violet" | "amber" | "rose";
 
@@ -35,7 +35,7 @@ export type Schedule = Record<string, Shift>;
 export interface Preference {
   unavailable: number[];
   preferred: number[];
-  preferredShift: "any" | "D" | "N";
+  preferredShift: "any" | "Z" | "N";
 }
 
 /** Map of `${staffId}` -> Preference (scoped per month) */
@@ -48,9 +48,10 @@ export interface Version {
 }
 
 export interface StaffStats {
-  d: number;
+  z: number;
   n: number;
   c: number;
+  l: number;
   workingLeaveDays: number;
   premium: number;
   total: number;

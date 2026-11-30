@@ -57,8 +57,10 @@ function safeParse<T>(raw: string | null, fallback: T): T {
   }
 }
 
-function isShift(value: unknown): value is Shift {
-  return value === "D" || value === "N" || value === "C";
+function normalizeShift(value: unknown): Shift | null {
+  if (value === "D" || value === "Z") return "Z";
+  if (value === "N" || value === "C" || value === "L") return value;
+  return null;
 }
 
 export function normalizeCategories(raw: unknown, fallbackRules?: Partial<Rules>): StaffCategory[] {
@@ -122,9 +124,10 @@ export function migrateScheduleKeys(
 ): Schedule {
   const out: Schedule = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (!isShift(v)) continue;
+    const shift = normalizeShift(v);
+    if (!shift) continue;
     if (k.includes(":")) {
-      out[k] = v;
+      out[k] = shift;
       continue;
     }
     const match = /^(\d+)-(\d+)$/.exec(k);
@@ -133,7 +136,7 @@ export function migrateScheduleKeys(
     const day = Number(match[2]);
     const member = staff[index];
     if (member) {
-      out[shiftKey(member.id, day)] = v;
+      out[shiftKey(member.id, day)] = shift;
     }
   }
   return out;
@@ -147,11 +150,16 @@ export function migratePreferencesKeys(
   for (const [k, v] of Object.entries(raw)) {
     if (!v || typeof v !== "object") continue;
     const pref = v as Partial<Preference>;
+    const rawShift = (v as { preferredShift?: string }).preferredShift;
     const normalized: Preference = {
       unavailable: Array.isArray(pref.unavailable) ? pref.unavailable.filter(Number.isInteger) : [],
       preferred: Array.isArray(pref.preferred) ? pref.preferred.filter(Number.isInteger) : [],
       preferredShift:
-        pref.preferredShift === "D" || pref.preferredShift === "N" ? pref.preferredShift : "any",
+        rawShift === "D" || rawShift === "Z"
+          ? "Z"
+          : rawShift === "N"
+            ? "N"
+            : "any",
     };
     if (/^\d+$/.test(k)) {
       const member = staff[Number(k)];

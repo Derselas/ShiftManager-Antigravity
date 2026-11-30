@@ -4,15 +4,15 @@ export interface RestRuleOptions {
   allowConsecutiveDays?: boolean;
 }
 
-export function isWorkShift(shift: string | undefined): shift is "D" | "N" {
-  return shift === "D" || shift === "N";
+export function isWorkShift(shift: string | undefined): shift is "Z" | "N" {
+  return shift === "Z" || shift === "N";
 }
 
 /**
  * Indices are dates on which a shift STARTS. A night starting on date i ends
  * on i+1; i+1 and i+2 must have no working shift. For 12h schedules, consecutive
- * Day shifts (D->D) are forbidden; for 8h schedules (`allowConsecutiveDays: true`),
- * consecutive Day shifts are permitted.
+ * Day shifts (Z->Z) are forbidden; for 8h schedules (`allowConsecutiveDays: true`),
+ * consecutive Day shifts are permitted. C (concediu) and L (liber) are rest days.
  */
 export function restConflicts(
   read: (index: number) => string | undefined,
@@ -22,9 +22,9 @@ export function restConflicts(
 ): number[] {
   if (!isWorkShift(shift)) return [];
   const conflicts = new Set<number>();
-  if (shift === "D" && !options.allowConsecutiveDays) {
-    if (read(index - 1) === "D") conflicts.add(index - 1);
-    if (read(index + 1) === "D") conflicts.add(index + 1);
+  if (shift === "Z" && !options.allowConsecutiveDays) {
+    if (read(index - 1) === "Z") conflicts.add(index - 1);
+    if (read(index + 1) === "Z") conflicts.add(index + 1);
   }
   for (const offset of [1, 2]) {
     if (read(index - offset) === "N") conflicts.add(index - offset);

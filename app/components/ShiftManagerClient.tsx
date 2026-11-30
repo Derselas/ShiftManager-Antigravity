@@ -351,9 +351,10 @@ export function ShiftManagerClient() {
     const next = { ...schedule };
     const k = shiftKey(member.id, dayIndex);
     const v = next[k];
-    if (!v) next[k] = "D";
-    else if (v === "D") next[k] = hasNights ? "N" : "C";
+    if (!v) next[k] = "Z";
+    else if (v === "Z") next[k] = hasNights ? "N" : "C";
     else if (v === "N") next[k] = "C";
+    else if (v === "C") next[k] = "L";
     else delete next[k];
     commit(next);
   };
@@ -952,8 +953,8 @@ export function ShiftManagerClient() {
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 disabled:opacity-50"
                     >
                       <option value="any">Tură: Oricare</option>
-                      <option value="D">Tură: Zi</option>
-                      {cat?.rules.hasNights && <option value="N">Tură: Noapte</option>}
+                      <option value="Z">Tură: Zi (Z)</option>
+                      {cat?.rules.hasNights && <option value="N">Tură: Noapte (N)</option>}
                     </select>
                     <button
                       type="button"
@@ -1077,7 +1078,7 @@ export function ShiftManagerClient() {
               </label>
 
               <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
-                <span className="font-semibold text-slate-700">Permite zile consecutive (D→D)</span>
+                <span className="font-semibold text-slate-700">Permite zile consecutive (Z→Z)</span>
                 <input
                   type="checkbox"
                   checked={rulesTargetCategory.rules.allowConsecutiveDays}
@@ -1170,9 +1171,9 @@ export function ShiftManagerClient() {
                       {s.total}h <span className="text-xs font-normal text-slate-400">/ {s.targetHours}h</span>
                     </div>
                     <div className="mt-1 text-[11px] text-slate-500">
-                      {s.d} zile ({cat?.rules.shiftHours ?? 12}h) ·{" "}
+                      {s.z} zile ({cat?.rules.shiftHours ?? 12}h) ·{" "}
                       {cat?.rules.hasNights ? `${s.n}/${s.targetNights} nopți · ` : ""}
-                      {s.c} concedii · ★ {s.premium}h
+                      {s.c} concedii{s.l > 0 ? ` · ${s.l} libere` : ""} · ★ {s.premium}h
                     </div>
                   </div>
                 );
@@ -1276,10 +1277,13 @@ export function ShiftManagerClient() {
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Concediu (C)
             </span>
             <span className="flex items-center gap-1.5">
+              <i className="inline-block h-2.5 w-2.5 rounded-sm border border-slate-400 bg-slate-200" /> Liber (L)
+            </span>
+            <span className="flex items-center gap-1.5">
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-rose-500" /> Problemă
             </span>
             <span className="ml-auto text-slate-400">
-              Click: D → {activeCategory && !activeCategory.rules.hasNights ? "C → liber" : "N → C → liber"} · trage pentru mutare
+              Click: Z → {activeCategory && !activeCategory.rules.hasNights ? "C → L → gol" : "N → C → L → gol"} · trage pentru mutare
             </span>
           </div>
 
@@ -1406,19 +1410,22 @@ export function ShiftManagerClient() {
 
                               const tips = [
                                 problem,
+                                shift === "L" ? "Liber (zi ocolită la generare)" : "",
                                 isUnavail ? "Zi indisponibilă" : "",
                                 isPref ? "Zi preferată" : "",
                                 holiday,
                               ].filter(Boolean);
 
                               const shiftStyle =
-                                shift === "D"
+                                shift === "Z"
                                   ? catTheme.dayShift
                                   : shift === "N"
                                     ? "border border-violet-200 bg-violet-50 text-violet-700"
                                     : shift === "C"
                                       ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
-                                      : "bg-transparent hover:bg-slate-100";
+                                      : shift === "L"
+                                        ? "border border-slate-300 bg-slate-100 text-slate-600"
+                                        : "bg-transparent hover:bg-slate-100";
 
                               return (
                                 <td
@@ -1434,7 +1441,7 @@ export function ShiftManagerClient() {
                                 >
                                   <button
                                     type="button"
-                                    draggable={Boolean(shift && shift !== "C")}
+                                    draggable={shift === "Z" || shift === "N"}
                                     onDragStart={() => setDragKey(k)}
                                     onClick={() => handleCycle(member, i)}
                                     className={`h-8 w-8 rounded-lg text-xs font-extrabold transition ${shiftStyle}`}

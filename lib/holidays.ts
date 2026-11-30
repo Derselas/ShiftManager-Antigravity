@@ -108,10 +108,10 @@ export function computePremiumHours(
   holidays: Record<string, string>,
   dayShiftHours: 8 | 12 = 12,
 ): number {
-  if (shift !== "D" && shift !== "N") return 0;
+  if (shift !== "Z" && shift !== "N") return 0;
   const start = new Date(date);
-  start.setHours(shift === "D" ? 7 : 19, 0, 0, 0);
-  const totalMinutes = shift === "D" ? dayShiftHours * 60 : 720;
+  start.setHours(shift === "Z" ? 7 : 19, 0, 0, 0);
+  const totalMinutes = shift === "Z" ? dayShiftHours * 60 : 720;
   let minutes = 0;
   for (let i = 0; i < totalMinutes; i++) {
     const x = new Date(start.getTime() + i * 60000 + 30000);
@@ -121,7 +121,7 @@ export function computePremiumHours(
 }
 
 export interface PremiumTable {
-  D: number[];
+  Z: number[];
   N: number[];
 }
 
@@ -135,7 +135,7 @@ export function buildPremiumTable(
   dayShiftHours: 8 | 12 = 12,
 ): PremiumTable {
   return {
-    D: dates.map((d) => computePremiumHours(d, "D", holidays, dayShiftHours)),
+    Z: dates.map((d) => computePremiumHours(d, "Z", holidays, dayShiftHours)),
     N: dates.map((d) => computePremiumHours(d, "N", holidays, dayShiftHours)),
   };
 }
@@ -145,7 +145,7 @@ export function lookupPremiumHours(
   dayIndex: number,
   shift: Shift | undefined,
 ): number {
-  if (shift === "D") return table.D[dayIndex] ?? 0;
+  if (shift === "Z") return table.Z[dayIndex] ?? 0;
   if (shift === "N") return table.N[dayIndex] ?? 0;
   return 0;
 }

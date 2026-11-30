@@ -21,14 +21,14 @@ import {
 export function generateSchedule(
   year: number,
   month: number,
-  leaves: Schedule,
+  pinnedOffDays: Schedule,
   staff: StaffMember[],
   prefs: Preferences,
   rules: Rules,
   previous: Schedule = {},
   following: Schedule = {},
 ): Schedule {
-  if (staff.length === 0) return { ...leaves };
+  if (staff.length === 0) return { ...pinnedOffDays };
 
   const dates = monthDays(year, month);
   const previousDays = new Date(year, month, 0).getDate();
@@ -39,11 +39,13 @@ export function generateSchedule(
   const weekKeys = dates.map((d) => weekKey(d));
   const restOpts = { allowConsecutiveDays: rules.allowConsecutiveDays };
 
-  const out: Schedule = { ...leaves };
+  // Preserves both C (concediu) and L (liber) — neither can be overwritten by work shifts.
+  // Only C reduces the monthly norm (handled inside computePersonNorm).
+  const out: Schedule = { ...pinnedOffDays };
   const norms = staff.map((member) =>
-    computePersonNorm(dates, holidays, leaves, member.id, rules, workingDays),
+    computePersonNorm(dates, holidays, pinnedOffDays, member.id, rules, workingDays),
   );
-  const counts = staff.map(() => ({ d: 0, n: 0, p: 0 }));
+  const counts = staff.map(() => ({ z: 0, n: 0, p: 0 }));
 
   const unavailable = (p: number, di: number): boolean =>
     Boolean(prefs[staff[p].id]?.unavailable.includes(di + 1));
@@ -56,7 +58,7 @@ export function generateSchedule(
   const read = (p: number) =>
     staffShiftReader(out, previous, following, staff[p].id, dates.length, previousDays);
 
-  const dayLoad = (di: number, type: "D" | "N"): number => {
+  const dayLoad = (di: number, type: "Z" | "N"): number => {
     let total = 0;
     for (let q = 0; q < staff.length; q++) {
       if (out[shiftKey(staff[q].id, di)] === type) total++;
@@ -70,11 +72,11 @@ export function generateSchedule(
   const dayMin = (di: number): number =>
     workdays[di] ? rules.weekdayDayMin : rules.weekendDayMin;
 
-  const can = (p: number, di: number, type: "D" | "N"): boolean => {
+  const can = (p: number, di: number, type: "Z" | "N"): boolean => {
     if (type === "N" && !rules.hasNights) return false;
     const id = staff[p].id;
     if (out[shiftKey(id, di)] || unavailable(p, di)) return false;
-    if (counts[p].d + counts[p].n >= norms[p].targetShifts) return false;
+    if (counts[p].z + counts[p].n >= norms[p].targetShifts) return false;
     if (type === "N") {
       const w = weekKeys[di];
       let weekNights = 0;
@@ -110,8 +112,8 @@ export function generateSchedule(
     const nightOrder = staff
       .map((_, p) => p)
       .sort((a, b) => {
-        const prefA = preferredShift(a) === "N" ? -1 : preferredShift(a) === "D" ? 1 : 0;
-        const prefB = preferredShift(b) === "N" ? -1 : preferredShift(b) === "D" ? 1 : 0;
+        const prefA = preferredShift(a) === "N" ? -1 : preferredShift(a) === "Z" ? 1 : 0;
+        const prefB = preferredShift(b) === "N" ? -1 : preferredShift(b) === "Z" ? 1 : 0;
         return prefA - prefB || a - b;
       });
 
@@ -127,8 +129,8 @@ export function generateSchedule(
           .sort((a, b) => {
             const loadDiff = dayLoad(a, "N") - dayLoad(b, "N");
             if (loadDiff !== 0) return loadDiff;
-            const pairPremA = premiumTable.N[a] + (a > 0 ? premiumTable.D[a - 1] : 0);
-            const pairPremB = premiumTable.N[b] + (b > 0 ? premiumTable.D[b - 1] : 0);
+            const pairPremA = premiumTable.N[a] + (a > 0 ? premiumTable.Z[a - 1] : 0);
+            const pairPremB = premiumTable.N[b] + (b > 0 ? premiumTable.Z[b - 1] : 0);
             const balDiff =
               Math.abs(counts[p].p + pairPremA - average) -
               Math.abs(counts[p].p + pairPremB - average);
@@ -141,15 +143,15 @@ export function generateSchedule(
 
         const di = candidates.find((i) => {
           if (!can(p, i, "N") || dayLoad(i, "N") >= rules.nightMax) return false;
-          if (i === 0 || counts[p].d >= norms[p].dayTarget) return true;
-          return can(p, i - 1, "D") && dayLoad(i - 1, "D") < dayCap(i - 1);
+          if (i === 0 || counts[p].z >= norms[p].dayTarget) return true;
+          return can(p, i - 1, "Z") && dayLoad(i - 1, "Z") < dayCap(i - 1);
         });
 
         if (di !== undefined) {
-          if (di > 0 && counts[p].d < norms[p].dayTarget && can(p, di - 1, "D")) {
-            out[shiftKey(id, di - 1)] = "D";
-            counts[p].d++;
-            counts[p].p += premiumTable.D[di - 1];
+          if (di > 0 && counts[p].z < norms[p].dayTarget && can(p, di - 1, "Z")) {
+            out[shiftKey(id, di - 1)] = "Z";
+            counts[p].z++;
+            counts[p].p += premiumTable.Z[di - 1];
           }
           out[shiftKey(id, di)] = "N";
           counts[p].n++;
@@ -159,12 +161,11 @@ export function generateSchedule(
     }
   }
 
-  // Phase 2: Day shifts
+  // Phase 2: Day shifts (Z)
   const ordered = dates
     .map((_, i) => i)
     .sort((a, b) => {
       if (rules.allowConsecutiveDays) {
-        // For 8h schedules, prioritize weekdays first so staff naturally work Mon–Fri
         return Number(workdays[b]) - Number(workdays[a]) || a - b;
       }
       return (
@@ -176,33 +177,33 @@ export function generateSchedule(
     });
 
   let guard = 0;
-  while (counts.some((c, p) => c.d < norms[p].dayTarget) && guard++ < 600) {
+  while (counts.some((c, p) => c.z < norms[p].dayTarget) && guard++ < 600) {
     let changed = false;
     for (const di of ordered) {
-      if (dayLoad(di, "D") >= dayCap(di)) continue;
+      if (dayLoad(di, "Z") >= dayCap(di)) continue;
       const people = staff
         .map((_, p) => p)
-        .filter((p) => counts[p].d < norms[p].dayTarget && can(p, di, "D"))
+        .filter((p) => counts[p].z < norms[p].dayTarget && can(p, di, "Z"))
         .sort((a, b) => {
           const an = di + 1 < dates.length && out[shiftKey(staff[a].id, di + 1)] === "N" ? -4 : 0;
           const bn = di + 1 < dates.length && out[shiftKey(staff[b].id, di + 1)] === "N" ? -4 : 0;
           const ap = prefersDay(a, di) ? -2 : 0;
           const bp = prefersDay(b, di) ? -2 : 0;
-          const as = preferredShift(a) === "D" ? -1 : 0;
-          const bs = preferredShift(b) === "D" ? -1 : 0;
+          const as = preferredShift(a) === "Z" ? -1 : 0;
+          const bs = preferredShift(b) === "Z" ? -1 : 0;
           return (
             an - bn ||
             ap - bp ||
             as - bs ||
-            counts[a].d - counts[b].d ||
+            counts[a].z - counts[b].z ||
             counts[a].p - counts[b].p
           );
         });
       if (people.length > 0) {
         const p = people[0];
-        out[shiftKey(staff[p].id, di)] = "D";
-        counts[p].d++;
-        counts[p].p += premiumTable.D[di];
+        out[shiftKey(staff[p].id, di)] = "Z";
+        counts[p].z++;
+        counts[p].p += premiumTable.Z[di];
         changed = true;
       }
     }
@@ -211,62 +212,62 @@ export function generateSchedule(
 
   // Phase 3: Greedy completion of remaining day shifts without exceeding capacity.
   for (let p = 0; p < staff.length; p++) {
-    for (let attempt = 0; counts[p].d < norms[p].dayTarget && attempt < dates.length * 2; attempt++) {
+    for (let attempt = 0; counts[p].z < norms[p].dayTarget && attempt < dates.length * 2; attempt++) {
       const candidates = dates
         .map((_, i) => i)
-        .filter((i) => can(p, i, "D"))
+        .filter((i) => can(p, i, "Z"))
         .sort((a, b) => {
-          const loadA = dayLoad(a, "D");
-          const loadB = dayLoad(b, "D");
+          const loadA = dayLoad(a, "Z");
+          const loadB = dayLoad(b, "Z");
           return (
             Number(loadA >= dayCap(a)) - Number(loadB >= dayCap(b)) ||
             loadA - loadB ||
-            premiumTable.D[a] - premiumTable.D[b]
+            premiumTable.Z[a] - premiumTable.Z[b]
           );
         });
-      const di = candidates.find((i) => dayLoad(i, "D") < dayCap(i));
+      const di = candidates.find((i) => dayLoad(i, "Z") < dayCap(i));
       if (di === undefined) break;
-      out[shiftKey(staff[p].id, di)] = "D";
-      counts[p].d++;
-      counts[p].p += premiumTable.D[di];
+      out[shiftKey(staff[p].id, di)] = "Z";
+      counts[p].z++;
+      counts[p].p += premiumTable.Z[di];
     }
   }
 
   // Phase 4: 1-hop displacement repair if a day is at capacity.
   for (let p = 0; p < staff.length; p++) {
-    while (counts[p].d < norms[p].dayTarget) {
+    while (counts[p].z < norms[p].dayTarget) {
       let repaired = false;
       for (let di = 0; di < dates.length && !repaired; di++) {
-        if (!can(p, di, "D")) continue;
+        if (!can(p, di, "Z")) continue;
         const occupants = staff
           .map((_, q) => q)
-          .filter((q) => out[shiftKey(staff[q].id, di)] === "D");
+          .filter((q) => out[shiftKey(staff[q].id, di)] === "Z");
         if (occupants.length < dayCap(di)) {
-          out[shiftKey(staff[p].id, di)] = "D";
-          counts[p].d++;
-          counts[p].p += premiumTable.D[di];
+          out[shiftKey(staff[p].id, di)] = "Z";
+          counts[p].z++;
+          counts[p].p += premiumTable.Z[di];
           repaired = true;
           break;
         }
         for (const q of occupants) {
           const qId = staff[q].id;
           delete out[shiftKey(qId, di)];
-          counts[q].d--;
+          counts[q].z--;
           const replacement = dates.findIndex(
-            (_, i) => i !== di && can(q, i, "D") && dayLoad(i, "D") < dayCap(i),
+            (_, i) => i !== di && can(q, i, "Z") && dayLoad(i, "Z") < dayCap(i),
           );
           if (replacement !== -1) {
-            out[shiftKey(qId, replacement)] = "D";
-            counts[q].d++;
-            counts[q].p += premiumTable.D[replacement] - premiumTable.D[di];
-            out[shiftKey(staff[p].id, di)] = "D";
-            counts[p].d++;
-            counts[p].p += premiumTable.D[di];
+            out[shiftKey(qId, replacement)] = "Z";
+            counts[q].z++;
+            counts[q].p += premiumTable.Z[replacement] - premiumTable.Z[di];
+            out[shiftKey(staff[p].id, di)] = "Z";
+            counts[p].z++;
+            counts[p].p += premiumTable.Z[di];
             repaired = true;
             break;
           }
-          out[shiftKey(qId, di)] = "D";
-          counts[q].d++;
+          out[shiftKey(qId, di)] = "Z";
+          counts[q].z++;
         }
       }
       if (!repaired) break;
@@ -275,23 +276,23 @@ export function generateSchedule(
 
   // Phase 5a: Move Day shifts from days above minimum to understaffed days.
   for (let attempt = 0; attempt < 120; attempt++) {
-    const underIndex = dates.findIndex((_, i) => dayLoad(i, "D") < dayMin(i));
+    const underIndex = dates.findIndex((_, i) => dayLoad(i, "Z") < dayMin(i));
     if (underIndex === -1) break;
     let moved = false;
     for (let p = 0; p < staff.length && !moved; p++) {
       const id = staff[p].id;
       if (out[shiftKey(id, underIndex)] || unavailable(p, underIndex)) continue;
       for (let source = 0; source < dates.length; source++) {
-        if (out[shiftKey(id, source)] !== "D") continue;
-        if (dayLoad(source, "D") <= dayMin(source)) continue;
+        if (out[shiftKey(id, source)] !== "Z") continue;
+        if (dayLoad(source, "Z") <= dayMin(source)) continue;
         delete out[shiftKey(id, source)];
-        out[shiftKey(id, underIndex)] = "D";
+        out[shiftKey(id, underIndex)] = "Z";
         if (validPerson(p)) {
           moved = true;
           break;
         }
         delete out[shiftKey(id, underIndex)];
-        out[shiftKey(id, source)] = "D";
+        out[shiftKey(id, source)] = "Z";
       }
     }
     if (!moved) break;
@@ -343,7 +344,7 @@ export function generateSchedule(
     const premiums = staff.map((_, p) => personPremium(p));
     const score = fairnessScore(premiums);
     let best:
-      | { p: number; q: number; a: number; b: number; type: "D" | "N"; score: number }
+      | { p: number; q: number; a: number; b: number; type: "Z" | "N"; score: number }
       | undefined;
 
     for (let p = 0; p < staff.length; p++) {
@@ -353,7 +354,7 @@ export function generateSchedule(
         const qId = staff[q].id;
         for (let a = 0; a < dates.length; a++) {
           const type = out[shiftKey(pId, a)];
-          if (type !== "D" && type !== "N") continue;
+          if (type !== "Z" && type !== "N") continue;
           const hoursA = premiumTable[type][a];
           if (hoursA === 0 || out[shiftKey(qId, a)]) continue;
           for (let b = 0; b < dates.length; b++) {
@@ -400,6 +401,7 @@ export function generateSchedule(
 /**
  * Generates shifts either for a single category (preserving other categories untouched)
  * or for all categories simultaneously, each obeying its own rules.
+ * Preserves both C (concediu) and L (liber) cells so they are skipped during generation.
  */
 export function generateForCategories(
   year: number,
@@ -434,18 +436,18 @@ export function generateForCategories(
   for (const cat of catsToRun) {
     const catStaff = staff.filter((m) => m.categoryId === cat.id);
     const catIds = new Set(catStaff.map((m) => m.id));
-    const catLeaves: Schedule = {};
+    const catPinned: Schedule = {};
     for (const [k, v] of Object.entries(currentSchedule)) {
-      if (v !== "C") continue;
+      if (v !== "C" && v !== "L") continue;
       const sep = k.lastIndexOf(":");
       if (sep > 0 && catIds.has(k.slice(0, sep))) {
-        catLeaves[k] = "C";
+        catPinned[k] = v;
       }
     }
     const generated = generateSchedule(
       year,
       month,
-      catLeaves,
+      catPinned,
       catStaff,
       prefs,
       cat.rules,

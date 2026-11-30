@@ -48,26 +48,29 @@ export function validateSchedule(
   };
 
   for (const member of staff) {
-    let d = 0;
+    let z = 0;
     let n = 0;
     let c = 0;
+    let l = 0;
     let premium = 0;
 
     for (let i = 0; i < dates.length; i++) {
       const s = schedule[shiftKey(member.id, i)];
-      if (s === "D") d++;
+      if (s === "Z") z++;
       if (s === "N") n++;
       if (s === "C") c++;
+      if (s === "L") l++;
       premium += lookupPremiumHours(premiumTable, i, s);
     }
 
     const norm = computePersonNorm(dates, holidays, schedule, member.id, rules, monthWorkingDays);
-    const total = d * rules.shiftHours + n * 12;
+    const total = z * rules.shiftHours + n * 12;
     const diff = total - norm.targetHours;
     stats[member.id] = {
-      d,
+      z,
       n,
       c,
+      l,
       workingLeaveDays: norm.workingLeaveDays,
       premium: Math.round(premium * 100) / 100,
       total,
@@ -142,7 +145,7 @@ export function validateSchedule(
     let n = 0;
     for (const member of staff) {
       const s = schedule[shiftKey(member.id, i)];
-      if (s === "D") d++;
+      if (s === "Z") d++;
       if (s === "N") n++;
     }
     const minD = wd ? rules.weekdayDayMin : rules.weekendDayMin;
