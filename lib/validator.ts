@@ -63,7 +63,16 @@ export function validateSchedule(
       premium += lookupPremiumHours(premiumTable, i, s);
     }
 
-    const norm = computePersonNorm(dates, holidays, schedule, member.id, rules, monthWorkingDays);
+    const memberPref = prefs[member.id];
+    const norm = computePersonNorm(
+      dates,
+      holidays,
+      schedule,
+      member.id,
+      rules,
+      monthWorkingDays,
+      memberPref,
+    );
     const total = z * rules.shiftHours + n * 12;
     const diff = total - norm.targetHours;
     stats[member.id] = {
@@ -96,6 +105,8 @@ export function validateSchedule(
       if (s === "N") {
         if (!rules.hasNights) {
           warn(k, `${member.name}: categoria nu include ture de noapte (ziua ${i + 1})`);
+        } else if (memberPref?.preferredShift === "Z") {
+          warn(k, `${member.name}: este setat(ă) „Doar Zi (fără nopți)” (ziua ${i + 1})`);
         }
         (weeks[weekKey(dates[i])] ??= []).push(i);
       }

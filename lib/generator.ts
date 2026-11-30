@@ -43,7 +43,7 @@ export function generateSchedule(
   // Only C reduces the monthly norm (handled inside computePersonNorm).
   const out: Schedule = { ...pinnedOffDays };
   const norms = staff.map((member) =>
-    computePersonNorm(dates, holidays, pinnedOffDays, member.id, rules, workingDays),
+    computePersonNorm(dates, holidays, pinnedOffDays, member.id, rules, workingDays, prefs[member.id]),
   );
   const counts = staff.map(() => ({ z: 0, n: 0, p: 0 }));
 
@@ -73,7 +73,7 @@ export function generateSchedule(
     workdays[di] ? rules.weekdayDayMin : rules.weekendDayMin;
 
   const can = (p: number, di: number, type: "Z" | "N"): boolean => {
-    if (type === "N" && !rules.hasNights) return false;
+    if (type === "N" && (!rules.hasNights || preferredShift(p) === "Z")) return false;
     const id = staff[p].id;
     if (out[shiftKey(id, di)] || unavailable(p, di)) return false;
     if (counts[p].z + counts[p].n >= norms[p].targetShifts) return false;
@@ -96,7 +96,7 @@ export function generateSchedule(
       const s = out[shiftKey(id, i)];
       if (isWorkShift(s) && unavailable(p, i)) return false;
       if (s === "N") {
-        if (!rules.hasNights) return false;
+        if (!rules.hasNights || preferredShift(p) === "Z") return false;
         const w = weekKeys[i];
         weeks[w] = (weeks[w] || 0) + 1;
         if (weeks[w] > rules.weeklyNights) return false;

@@ -108,3 +108,27 @@ test("migrates legacy D shifts to Z and preserves L in v4 backup/import", () => 
   assert.equal(parsed.importedMonths["2026-9"].schedule["staff-1:0"], "Z");
   assert.equal(parsed.importedMonths["2026-9"].schedule["staff-1:2"], "L");
 });
+
+test("person set to Doar Zi (preferredShift: Z) never receives night shifts", () => {
+  const asistenti = DEFAULT_STAFF.filter((m) => m.categoryId === "cat-asistenti");
+  const dayOnlyPerson = asistenti[0];
+  const prefs = {
+    [dayOnlyPerson.id]: { unavailable: [], preferred: [], preferredShift: "Z" as const },
+  };
+  const schedule = generateForCategories(
+    2026,
+    9,
+    {},
+    DEFAULT_CATEGORIES,
+    DEFAULT_STAFF,
+    prefs,
+    {},
+    {},
+    "cat-asistenti",
+  );
+  const asistentiCat = DEFAULT_CATEGORIES.find((c) => c.id === "cat-asistenti")!;
+  const val = validateSchedule(2026, 9, schedule, asistenti, prefs, asistentiCat.rules);
+  assert.equal(val.stats[dayOnlyPerson.id].n, 0, "Doar Zi person must have 0 nights");
+  assert.equal(val.stats[dayOnlyPerson.id].targetNights, 0, "targetNights must be 0");
+  assert.ok(val.stats[dayOnlyPerson.id].z > 0, "Doar Zi person must receive Z day shifts");
+});

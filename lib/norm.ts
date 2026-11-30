@@ -1,5 +1,5 @@
 import { isWorkday } from "./holidays.ts";
-import { shiftKey, type Rules, type Schedule } from "./types.ts";
+import { shiftKey, type Preference, type Rules, type Schedule } from "./types.ts";
 
 export interface PersonNorm {
   workingDays: number;
@@ -25,6 +25,7 @@ export function computePersonNorm(
   staffId: string,
   rules: Rules,
   monthWorkingDays?: number,
+  pref?: Preference,
 ): PersonNorm {
   const workingDays = monthWorkingDays ?? countMonthWorkingDays(dates, holidays);
   let workingLeaveDays = 0;
@@ -38,7 +39,8 @@ export function computePersonNorm(
   const targetShifts = Math.round((effectiveWorkingDays * 8) / shiftHours);
   const targetHours = targetShifts * shiftHours;
 
-  const targetNights = !rules.hasNights
+  const noNightsForPerson = !rules.hasNights || pref?.preferredShift === "Z";
+  const targetNights = noNightsForPerson
     ? 0
     : workingLeaveDays === 0
       ? Math.min(rules.monthlyNights, targetShifts)

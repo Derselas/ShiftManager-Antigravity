@@ -952,9 +952,9 @@ export function ShiftManagerClient() {
                       disabled={!cat?.rules.hasNights}
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 disabled:opacity-50"
                     >
-                      <option value="any">Tură: Oricare</option>
-                      <option value="Z">Tură: Zi (Z)</option>
-                      {cat?.rules.hasNights && <option value="N">Tură: Noapte (N)</option>}
+                      <option value="any">Oricare (Z + N)</option>
+                      <option value="Z">Doar Zi (fără nopți)</option>
+                      {cat?.rules.hasNights && <option value="N">Preferă Noapte (N)</option>}
                     </select>
                     <button
                       type="button"
