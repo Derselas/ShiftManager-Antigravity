@@ -159,12 +159,12 @@ test("person set to Doar Zi (preferredShift: Z) never receives night shifts", ()
   assert.ok(val.stats[dayOnlyPerson.id].z > 0);
 });
 
-test("mixed team supports N8 (8h night 22-07), T1, T2 alongside 12h Z/N staff", () => {
+test("mixed team supports T1, T2, T1+T2 (no nights), and 8h 3-shift (T1+T2+N8) alongside 12h staff", () => {
   const asistenti = DEFAULT_STAFF.filter((m) => m.categoryId === "cat-asistenti");
   const prefs = {
     [asistenti[0].id]: { unavailable: [], preferred: [], preferredShift: "T1" as const },
-    [asistenti[1].id]: { unavailable: [], preferred: [], preferredShift: "T2" as const },
-    [asistenti[2].id]: { unavailable: [], preferred: [], preferredShift: "N8" as const },
+    [asistenti[1].id]: { unavailable: [], preferred: [], preferredShift: "T1T2" as const },
+    [asistenti[2].id]: { unavailable: [], preferred: [], preferredShift: "8h" as const },
   };
   const schedule = generateForCategories(
     2026,
@@ -181,8 +181,7 @@ test("mixed team supports N8 (8h night 22-07), T1, T2 alongside 12h Z/N staff", 
   const val = validateSchedule(2026, 9, schedule, asistenti, prefs, asistentiCat.rules);
   assert.ok(val.stats[asistenti[0].id].t1 > 0, "T1 person gets T1 shifts");
   assert.equal(val.stats[asistenti[0].id].n, 0);
-  assert.ok(val.stats[asistenti[1].id].t2 > 0, "T2 person gets T2 shifts");
-  assert.equal(val.stats[asistenti[1].id].n, 0);
-  assert.ok(val.stats[asistenti[2].id].n8 > 0, "N8 person gets N8 (22-07) shifts");
-  assert.equal(val.stats[asistenti[2].id].z, 0);
+  assert.ok(val.stats[asistenti[1].id].t1 > 0 && val.stats[asistenti[1].id].t2 > 0, "T1T2 person gets both T1 and T2");
+  assert.equal(val.stats[asistenti[1].id].n, 0, "T1T2 person gets 0 nights");
+  assert.ok(val.stats[asistenti[2].id].n8 > 0, "8h 3-shift person gets N8 (22-07) shifts");
 });

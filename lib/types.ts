@@ -44,7 +44,7 @@ export type Schedule = Record<string, Shift>;
  * - "T2": Afternoon only (8h mode)
  * - "N": Prefers night shifts
  */
-export type PreferredShift = "any" | "Z" | "N" | "T1" | "T2" | "N8" | "8h";
+export type PreferredShift = "any" | "Z" | "T1" | "T2" | "T1T2" | "8h";
 
 export interface Preference {
   unavailable: number[];

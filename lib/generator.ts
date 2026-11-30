@@ -73,20 +73,25 @@ export function generateSchedule(
   const hasAfternoon =
     rules.weekdayAfternoonMax > 0 ||
     rules.weekendAfternoonMax > 0 ||
-    staff.some((_, p) => preferredShift(p) === "T2" || preferredShift(p) === "8h");
+    staff.some(
+      (_, p) =>
+        preferredShift(p) === "T2" ||
+        preferredShift(p) === "T1T2" ||
+        preferredShift(p) === "8h",
+    );
 
   const personAllowsShift = (p: number, type: WorkShift): boolean => {
     const ps = preferredShift(p);
     if (type === "N" || type === "N8") {
       if (type === "N" && personIs8h(p)) return false;
       if (type === "N8" && !personIs8h(p)) return false;
-      if (!rules.hasNights && ps !== "N8" && ps !== "N") return false;
-      if (ps === "Z" || ps === "T1" || ps === "T2") return false;
+      if (!rules.hasNights && ps !== "8h") return false;
+      if (ps === "Z" || ps === "T1" || ps === "T2" || ps === "T1T2") return false;
       return true;
     }
     if (type === "Z") return !personIs8h(p);
-    if (type === "T1") return personIs8h(p) && ps !== "T2" && ps !== "N8";
-    if (type === "T2") return personIs8h(p) && ps !== "T1" && ps !== "N8" && hasAfternoon;
+    if (type === "T1") return personIs8h(p) && ps !== "T2";
+    if (type === "T2") return personIs8h(p) && ps !== "T1" && hasAfternoon;
     return false;
   };
 
@@ -124,16 +129,13 @@ export function generateSchedule(
     if (out[shiftKey(id, di)] || unavailable(p, di)) return false;
     if (totalWorked(p) >= norms[p].targetShifts) return false;
     if (type === "N" || type === "N8") {
-      // Only enforce weeklyNights limit for regular mixed staff (not dedicated N8-only staff)
-      if (preferredShift(p) !== "N8") {
-        const w = weekKeys[di];
-        let weekNights = 0;
-        for (let i = 0; i < dates.length; i++) {
-          const s = out[shiftKey(id, i)];
-          if (weekKeys[i] === w && (s === "N" || s === "N8")) weekNights++;
-        }
-        if (weekNights >= rules.weeklyNights) return false;
+      const w = weekKeys[di];
+      let weekNights = 0;
+      for (let i = 0; i < dates.length; i++) {
+        const s = out[shiftKey(id, i)];
+        if (weekKeys[i] === w && (s === "N" || s === "N8")) weekNights++;
       }
+      if (weekNights >= rules.weeklyNights) return false;
     }
     return restConflicts(read(p), di, type, restOpts).length === 0;
   };
@@ -148,7 +150,7 @@ export function generateSchedule(
         if (unavailable(p, i)) return false;
         if (!personAllowsShift(p, s)) return false;
       }
-      if ((s === "N" || s === "N8") && preferredShift(p) !== "N8") {
+      if (s === "N" || s === "N8") {
         const w = weekKeys[i];
         weeks[w] = (weeks[w] || 0) + 1;
         if (weeks[w] > rules.weeklyNights) return false;
@@ -162,13 +164,7 @@ export function generateSchedule(
   const maxTargetNights = Math.max(0, ...norms.map((n) => n.targetNights));
   if (maxTargetNights > 0) {
     const nightCap = Math.max(1, rules.nightMax);
-    const nightOrder = staff
-      .map((_, p) => p)
-      .sort((a, b) => {
-        const prefA = preferredShift(a) === "N8" || preferredShift(a) === "N" ? -1 : 0;
-        const prefB = preferredShift(b) === "N8" || preferredShift(b) === "N" ? -1 : 0;
-        return prefA - prefB || a - b;
-      });
+    const nightOrder = staff.map((_, p) => p);
 
     for (let round = 0; round < maxTargetNights; round++) {
       for (const p of nightOrder) {
@@ -251,7 +247,10 @@ export function generateSchedule(
             (p) =>
               totalDayLike(p) < norms[p].dayTarget &&
               can(p, di, "T2") &&
-              (needMin || preferredShift(p) === "T2" || coverageLoad(di, "day") >= dayMin(di)),
+              (needMin ||
+                preferredShift(p) === "T2" ||
+                (preferredShift(p) === "T1T2" && counts[p].t2 <= counts[p].d) ||
+                coverageLoad(di, "day") >= dayMin(di)),
           )
           .sort((a, b) => {
             const prefA = preferredShift(a) === "T2" ? -4 : 0;

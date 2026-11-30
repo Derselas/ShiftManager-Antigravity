@@ -980,12 +980,11 @@ export function ShiftManagerClient() {
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800"
                     >
                       <option value="any">Oricare (12h: Z + N)</option>
-                      <option value="Z">Tură Zi 12h (Z, fără nopți)</option>
-                      <option value="N">Tură Noapte 12h (N)</option>
+                      <option value="Z">Doar Zi 12h (Z, fără nopți)</option>
                       <option value="T1">8h Dimineață (T1: 07–15)</option>
                       <option value="T2">8h După-masă (T2: 14–22)</option>
-                      <option value="N8">8h Noapte (N8: 22–07)</option>
-                      <option value="8h">8h 3 schimburi (T1+T2+N8)</option>
+                      <option value="T1T2">8h Dimineață + După-masă (T1 + T2)</option>
+                      <option value="8h">8h 3 schimburi (T1 + T2 + N8)</option>
                     </select>
                     <button
                       type="button"

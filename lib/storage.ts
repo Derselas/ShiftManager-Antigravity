@@ -166,13 +166,11 @@ export function migratePreferencesKeys(
       preferredShift:
         rawShift === "D" || rawShift === "Z"
           ? "Z"
-          : rawShift === "T1" ||
-              rawShift === "T2" ||
-              rawShift === "N" ||
-              rawShift === "N8" ||
-              rawShift === "8h"
+          : rawShift === "T1" || rawShift === "T2" || rawShift === "T1T2" || rawShift === "8h"
             ? rawShift
-            : "any",
+            : rawShift === "N8"
+              ? "8h"
+              : "any",
     };
     if (/^\d+$/.test(k)) {
       const member = staff[Number(k)];

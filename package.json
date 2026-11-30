@@ -1,6 +1,6 @@
 {
   "name": "shiftmanager-web",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "ShiftManager Web — Planificare full-stack a turelor medicale cu Next.js și SQLite",
   "author": "Negrea Danut",
   "private": true,

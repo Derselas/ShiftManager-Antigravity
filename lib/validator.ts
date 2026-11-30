@@ -128,7 +128,8 @@ export function validateSchedule(
         if (
           memberPref?.preferredShift === "Z" ||
           memberPref?.preferredShift === "T1" ||
-          memberPref?.preferredShift === "T2"
+          memberPref?.preferredShift === "T2" ||
+          memberPref?.preferredShift === "T1T2"
         ) {
           warn(k, `${member.name}: este setat(ă) fără nopți (ziua ${i + 1})`);
         }
@@ -163,7 +164,7 @@ export function validateSchedule(
       }
     }
 
-    if (rules.hasNights && memberPref?.preferredShift !== "N8") {
+    if (rules.hasNights) {
       for (const [w, list] of Object.entries(weeks)) {
         if (list.length > rules.weeklyNights) {
           for (const i of list) {

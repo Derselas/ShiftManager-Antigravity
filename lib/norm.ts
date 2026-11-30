@@ -21,8 +21,8 @@ export function countMonthWorkingDays(
 
 export function effectivePersonShiftHours(rules: Rules, pref?: Preference): 8 | 12 {
   const ps = pref?.preferredShift;
-  if (ps === "T1" || ps === "T2" || ps === "N8" || ps === "8h") return 8;
-  if (ps === "Z" || ps === "N") return 12;
+  if (ps === "T1" || ps === "T2" || ps === "T1T2" || ps === "8h") return 8;
+  if (ps === "Z") return 12;
   return rules.shiftHours === 8 ? 8 : 12;
 }
 
@@ -49,25 +49,21 @@ export function computePersonNorm(
 
   const ps = pref?.preferredShift;
   const noNightsForPerson =
-    (!rules.hasNights && ps !== "N8" && ps !== "N") ||
+    (!rules.hasNights && ps !== "8h") ||
     ps === "Z" ||
     ps === "T1" ||
-    ps === "T2";
+    ps === "T2" ||
+    ps === "T1T2";
 
-  let targetNights = 0;
-  if (ps === "N8") {
-    // Person specifically works 8h nights (22-07)
-    targetNights = Math.min(targetShifts, Math.floor(dates.length / 2));
-  } else if (!noNightsForPerson) {
-    targetNights =
-      workingLeaveDays === 0
-        ? Math.min(rules.monthlyNights, targetShifts)
-        : Math.min(
-            rules.monthlyNights,
-            targetShifts,
-            Math.round((rules.monthlyNights * effectiveWorkingDays) / Math.max(1, workingDays)),
-          );
-  }
+  const targetNights = noNightsForPerson
+    ? 0
+    : workingLeaveDays === 0
+      ? Math.min(rules.monthlyNights, targetShifts)
+      : Math.min(
+          rules.monthlyNights,
+          targetShifts,
+          Math.round((rules.monthlyNights * effectiveWorkingDays) / Math.max(1, workingDays)),
+        );
   const dayTarget = Math.max(0, targetShifts - targetNights);
 
   return {
