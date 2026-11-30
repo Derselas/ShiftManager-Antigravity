@@ -1,11 +1,32 @@
 "use client";
+/* eslint-disable react-hooks/set-state-in-effect -- localStorage is loaded when the selected month changes */
 
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MonthBundle } from "@/lib/db";
-import { DAYS, holidayMapWithNextYear, isSpecialMoment, iso, MONTHS, monthDays, parseDays } from "@/lib/holidays";
+import { generateSchedule } from "@/lib/generator";
+import {
+  DAYS,
+  holidayMapWithNextYear,
+  isSpecialMoment,
+  iso,
+  MONTHS,
+  monthDays,
+  parseDays,
+} from "@/lib/holidays";
 import { countMonthWorkingDays } from "@/lib/norm";
 import {
+  ensureMigratedStorage,
+  exportFullBackup,
+  loadMonthData,
+  parseBackupJson,
+  saveMonthData,
+  saveStaffAndRules,
+} from "@/lib/storage";
+import {
+  createStaffId,
+  DEFAULT_RULES,
+  DEFAULT_STAFF,
   EMPTY_PREFERENCE,
+  monthKey,
   shiftKey,
   type Preference,
   type Preferences,
@@ -49,34 +70,111 @@ function downloadFile(name: string, text: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBundle }) {
-  const [year, setYear] = useState(initialBundle.year);
-  const [month, setMonth] = useState(initialBundle.month);
-  const [staff, setStaff] = useState<StaffMember[]>(initialBundle.staff);
-  const [rules, setRules] = useState<Rules>(initialBundle.rules);
-  const [schedule, setSchedule] = useState<Schedule>(initialBundle.schedule);
-  const [prefs, setPrefs] = useState<Preferences>(initialBundle.prefs);
-  const [versions, setVersions] = useState<Version[]>(initialBundle.versions);
+export function ShiftManagerClient() {
+  const now = new Date();
+  const [year, setYear] = useState(now.getFullYear());
+  const [month, setMonth] = useState(now.getMonth());
+  const [staff, setStaff] = useState<StaffMember[]>(DEFAULT_STAFF);
+  const [rules, setRules] = useState<Rules>(DEFAULT_RULES);
+  const [schedule, setSchedule] = useState<Schedule>({});
+  const [prefs, setPrefs] = useState<Preferences>({});
+  const [versions, setVersions] = useState<Version[]>([]);
   const [adjacent, setAdjacent] = useState<{ previous: Schedule; following: Schedule }>({
-    previous: initialBundle.previous,
-    following: initialBundle.following,
+    previous: {},
+    following: {},
   });
 
   const [panel, setPanel] = useState<"staff" | "rules" | "stats" | null>(null);
   const [newName, setNewName] = useState("");
   const [dragKey, setDragKey] = useState<string | null>(null);
-  const [status, setStatus] = useState("Salvat în SQLite");
-  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("Salvat local în browser");
   const [past, setPast] = useState<Schedule[]>([]);
   const [future, setFuture] = useState<Schedule[]>([]);
   const [dialog, setDialog] = useState<DialogState | null>(null);
 
   const fileRef = useRef<HTMLInputElement>(null);
+  const hydratedGlobalRef = useRef(false);
+  const loadedMonthRef = useRef<string | null>(null);
+  const activeMonthId = monthKey(year, month);
 
   const dates = useMemo(() => monthDays(year, month), [year, month]);
   const holidays = useMemo(() => holidayMapWithNextYear(year), [year]);
   const workingDays = useMemo(() => countMonthWorkingDays(dates, holidays), [dates, holidays]);
   const baseTargetShifts = Math.round((workingDays * 8) / 12);
+
+  // Hydrate staff & rules from browser localStorage
+  useEffect(() => {
+    hydratedGlobalRef.current = false;
+    try {
+      const migrated = ensureMigratedStorage(localStorage);
+      setStaff(migrated.staff);
+      setRules(migrated.rules);
+    } catch {
+      // Fallback to defaults
+    }
+    const timer = setTimeout(() => {
+      hydratedGlobalRef.current = true;
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
+
+  // Load selected month + adjacent months from browser localStorage
+  useEffect(() => {
+    loadedMonthRef.current = null;
+    try {
+      const current = loadMonthData(localStorage, year, month, staff);
+      setSchedule(current.schedule);
+      setPrefs(current.prefs);
+      setVersions(current.versions);
+
+      const prevDate = new Date(year, month - 1, 1);
+      const nextDate = new Date(year, month + 1, 1);
+      const previous = loadMonthData(
+        localStorage,
+        prevDate.getFullYear(),
+        prevDate.getMonth(),
+        staff,
+      ).schedule;
+      const following = loadMonthData(
+        localStorage,
+        nextDate.getFullYear(),
+        nextDate.getMonth(),
+        staff,
+      ).schedule;
+      setAdjacent({ previous, following });
+    } catch {
+      setSchedule({});
+      setPrefs({});
+      setVersions([]);
+      setAdjacent({ previous: {}, following: {} });
+    }
+    setPast([]);
+    setFuture([]);
+    const timer = setTimeout(() => {
+      loadedMonthRef.current = activeMonthId;
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [year, month, activeMonthId, staff]);
+
+  // Persist current month
+  useEffect(() => {
+    if (loadedMonthRef.current !== activeMonthId) return;
+    try {
+      saveMonthData(localStorage, year, month, { schedule, prefs, versions });
+    } catch {
+      setStatus("Eroare la salvarea locală");
+    }
+  }, [schedule, prefs, versions, year, month, activeMonthId]);
+
+  // Persist staff & rules
+  useEffect(() => {
+    if (!hydratedGlobalRef.current) return;
+    try {
+      saveStaffAndRules(localStorage, staff, rules);
+    } catch {
+      setStatus("Eroare la salvarea setărilor");
+    }
+  }, [staff, rules]);
 
   const validation = useMemo(
     () =>
@@ -93,66 +191,14 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
     [year, month, schedule, staff, prefs, rules, adjacent],
   );
 
-  const applyBundle = useCallback((bundle: MonthBundle) => {
-    setYear(bundle.year);
-    setMonth(bundle.month);
-    setStaff(bundle.staff);
-    setRules(bundle.rules);
-    setSchedule(bundle.schedule);
-    setPrefs(bundle.prefs);
-    setVersions(bundle.versions);
-    setAdjacent({ previous: bundle.previous, following: bundle.following });
-  }, []);
-
-  const loadMonth = useCallback(
-    async (targetYear: number, targetMonth: number) => {
-      setBusy(true);
-      setStatus("Se încarcă...");
-      try {
-        const res = await fetch(`/api/month?year=${targetYear}&month=${targetMonth}`, {
-          cache: "no-store",
-        });
-        if (!res.ok) throw new Error("Eroare la încărcarea lunii");
-        const bundle = (await res.json()) as MonthBundle;
-        applyBundle(bundle);
-        setPast([]);
-        setFuture([]);
-        setStatus("Salvat în SQLite");
-      } catch {
-        setStatus("Eroare de conexiune cu serverul");
-      } finally {
-        setBusy(false);
-      }
-    },
-    [applyBundle],
-  );
-
-  const persistSchedule = useCallback(
-    async (next: Schedule, label: string) => {
-      setStatus("Se salvează...");
-      try {
-        const res = await fetch("/api/month", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ year, month, schedule: next }),
-        });
-        if (!res.ok) throw new Error();
-        setStatus(label);
-      } catch {
-        setStatus("Eroare la salvarea în SQLite");
-      }
-    },
-    [year, month],
-  );
-
   const commit = useCallback(
-    (next: Schedule, label = "Salvat în SQLite") => {
+    (next: Schedule, label = "Salvat local în browser") => {
       setPast((p) => [...p.slice(-39), schedule]);
       setFuture([]);
       setSchedule(next);
-      void persistSchedule(next, label);
+      setStatus(label);
     },
-    [schedule, persistSchedule],
+    [schedule],
   );
 
   const undo = useCallback(() => {
@@ -161,8 +207,8 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
     setFuture((f) => [schedule, ...f]);
     setSchedule(prev);
     setPast((p) => p.slice(0, -1));
-    void persistSchedule(prev, "Modificare anulată");
-  }, [past, schedule, persistSchedule]);
+    setStatus("Modificare anulată");
+  }, [past, schedule]);
 
   const redo = useCallback(() => {
     const next = future[0];
@@ -170,26 +216,23 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
     setPast((p) => [...p, schedule]);
     setSchedule(next);
     setFuture((f) => f.slice(1));
-    void persistSchedule(next, "Modificare refăcută");
-  }, [future, schedule, persistSchedule]);
+    setStatus("Modificare refăcută");
+  }, [future, schedule]);
 
-  const handleExportBackup = useCallback(async () => {
-    setStatus("Se exportă backup...");
-    try {
-      const res = await fetch(`/api/backup?year=${year}&month=${month}`, { cache: "no-store" });
-      if (!res.ok) throw new Error();
-      const backup = (await res.json()) as { months?: Record<string, unknown> };
-      downloadFile(
-        `ShiftManager-Web-backup-${year}-${String(month + 1).padStart(2, "0")}.json`,
-        JSON.stringify(backup, null, 2),
-        "application/json",
-      );
-      const count = Object.keys(backup.months ?? {}).length;
-      setStatus(`Backup exportat (${count} ${count === 1 ? "lună" : "luni"})`);
-    } catch {
-      setStatus("Eroare la export backup");
-    }
-  }, [year, month]);
+  const handleExportBackup = useCallback(() => {
+    const backup = exportFullBackup(localStorage, staff, rules, year, month, {
+      schedule,
+      prefs,
+      versions,
+    });
+    downloadFile(
+      `ShiftManager-backup-${year}-${String(month + 1).padStart(2, "0")}.json`,
+      JSON.stringify(backup, null, 2),
+      "application/json",
+    );
+    const count = Object.keys(backup.months).length;
+    setStatus(`Backup exportat (${count} ${count === 1 ? "lună" : "luni"})`);
+  }, [staff, rules, year, month, schedule, prefs, versions]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -204,7 +247,7 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
       const k = e.key.toLowerCase();
       if (k === "s") {
         e.preventDefault();
-        void handleExportBackup();
+        handleExportBackup();
         return;
       }
       if (editing) return;
@@ -225,7 +268,8 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
 
   const changeMonth = (delta: number) => {
     const d = new Date(year, month + delta, 1);
-    void loadMonth(d.getFullYear(), d.getMonth());
+    setYear(d.getFullYear());
+    setMonth(d.getMonth());
   };
 
   const handleCycle = (staffId: string, dayIndex: number) => {
@@ -248,59 +292,52 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
     else delete next[targetKey];
     if (b) next[dragKey] = b;
     else delete next[dragKey];
-    commit(next, "Tură mutată · SQLite");
+    commit(next, "Tură mutată");
     setDragKey(null);
   };
 
-  const handleGenerate = async () => {
-    setBusy(true);
-    setStatus("Se generează pe server...");
-    try {
-      const res = await fetch("/api/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ year, month }),
-      });
-      if (!res.ok) throw new Error();
-      const data = (await res.json()) as { bundle: MonthBundle; elapsedMs: number };
-      setPast((p) => [...p.slice(-39), schedule]);
-      setFuture([]);
-      applyBundle(data.bundle);
-      setStatus(`Program generat pe server (${data.elapsedMs} ms)`);
-    } catch {
-      setStatus("Eroare la generare");
-    } finally {
-      setBusy(false);
-    }
+  const handleGenerate = () => {
+    const t0 = performance.now();
+    const leaves = Object.fromEntries(
+      Object.entries(schedule).filter(([, v]) => v === "C"),
+    ) as Schedule;
+    const next = generateSchedule(
+      year,
+      month,
+      leaves,
+      staff,
+      prefs,
+      rules,
+      adjacent.previous,
+      adjacent.following,
+    );
+    const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
+    commit(next, `Program generat (${elapsedMs} ms)`);
+    setVersions((v) =>
+      [
+        {
+          id: Date.now(),
+          label: `Generat ${new Date().toLocaleTimeString("ro-RO", {
+            hour: "2-digit",
+            minute: "2-digit",
+          })}`,
+          schedule: next,
+        },
+        ...v,
+      ].slice(0, 8),
+    );
   };
 
-  const handleAddStaff = async () => {
+  const handleAddStaff = () => {
     const trimmed = newName.trim();
     if (!trimmed) return;
+    setStaff((s) => [...s, { id: createStaffId(), name: trimmed }]);
     setNewName("");
-    const res = await fetch("/api/staff", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: trimmed }),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as { staff: StaffMember[] };
-      setStaff(data.staff);
-      setStatus(`${trimmed} adăugat în SQLite`);
-    }
+    setStatus(`${trimmed} adăugat în echipă`);
   };
 
   const handleRenameStaff = (id: string, name: string) => {
     setStaff((s) => s.map((m) => (m.id === id ? { ...m, name } : m)));
-  };
-
-  const handleCommitRename = async (id: string, name: string) => {
-    await fetch("/api/staff", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, name }),
-    });
-    setStatus("Nume actualizat");
   };
 
   const handleRemoveStaff = (member: StaffMember) => {
@@ -309,36 +346,31 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
       message: `Sigur ștergi „${member.name}” din echipă? Turele colegilor din toate lunile rămân intacte.`,
       confirmLabel: "Șterge",
       danger: true,
-      onConfirm: async () => {
-        const res = await fetch(`/api/staff?id=${encodeURIComponent(member.id)}`, {
-          method: "DELETE",
-        });
-        if (res.ok) {
-          await loadMonth(year, month);
-          setStatus(`${member.name} eliminat din baza de date`);
+      onConfirm: () => {
+        const prefix = `${member.id}:`;
+        const nextSchedule: Schedule = {};
+        for (const [k, v] of Object.entries(schedule)) {
+          if (!k.startsWith(prefix)) nextSchedule[k] = v;
         }
+        commit(nextSchedule, `${member.name} eliminat`);
+        setStaff((s) => s.filter((m) => m.id !== member.id));
+        setPrefs((old) => {
+          const next = { ...old };
+          delete next[member.id];
+          return next;
+        });
       },
     });
   };
 
-  const handleUpdatePref = async (staffId: string, nextPref: Preference) => {
+  const handleUpdatePref = (staffId: string, nextPref: Preference) => {
     setPrefs((prev) => ({ ...prev, [staffId]: nextPref }));
-    await fetch("/api/preferences", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ year, month, staffId, pref: nextPref }),
-    });
-    setStatus("Preferințe salvate în SQLite");
+    setStatus("Preferințe salvate local");
   };
 
-  const handleUpdateRules = async (nextRules: Rules) => {
+  const handleUpdateRules = (nextRules: Rules) => {
     setRules(nextRules);
-    await fetch("/api/rules", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ rules: nextRules }),
-    });
-    setStatus("Reguli salvate în SQLite");
+    setStatus("Reguli salvate local");
   };
 
   const handleExportCsv = () => {
@@ -377,24 +409,32 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
     const f = e.target.files?.[0];
     if (!f) return;
     const reader = new FileReader();
-    reader.onload = async () => {
+    reader.onload = () => {
       try {
-        const parsed = JSON.parse(String(reader.result));
-        const res = await fetch("/api/backup", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(parsed),
-        });
-        if (!res.ok) throw new Error();
-        const result = (await res.json()) as {
-          targetYear: number;
-          targetMonth: number;
-          monthCount: number;
-        };
-        await loadMonth(result.targetYear, result.targetMonth);
-        setStatus(
-          `Backup importat în SQLite (${result.monthCount} ${result.monthCount === 1 ? "lună" : "luni"})`,
-        );
+        const result = parseBackupJson(String(reader.result));
+        saveStaffAndRules(localStorage, result.staff, result.rules);
+        for (const [mKey, data] of Object.entries(result.importedMonths)) {
+          const [yStr, mStr] = mKey.split("-");
+          saveMonthData(localStorage, Number(yStr), Number(mStr), data);
+        }
+        setStaff(result.staff);
+        setRules(result.rules);
+        const targetId = monthKey(result.targetYear, result.targetMonth);
+        const importedActive = result.importedMonths[targetId];
+        if (result.targetYear === year && result.targetMonth === month && importedActive) {
+          commit(
+            importedActive.schedule,
+            `Backup importat (${result.monthCount} ${result.monthCount === 1 ? "lună" : "luni"})`,
+          );
+          setPrefs(importedActive.prefs);
+          setVersions(importedActive.versions);
+        } else {
+          setYear(result.targetYear);
+          setMonth(result.targetMonth);
+          setStatus(
+            `Backup importat (${result.monthCount} ${result.monthCount === 1 ? "lună" : "luni"})`,
+          );
+        }
       } catch {
         setDialog({
           title: "Import eșuat",
@@ -432,19 +472,17 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
               <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
                 Shift<span className="text-blue-600">Manager</span>{" "}
                 <span className="ml-1 rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-700">
-                  Web · SQLite
+                  Web · Local
                 </span>
               </h1>
               <p className="text-xs text-slate-500">
-                Planificare full-stack a turelor medicale · accesibilă din browser în rețea
+                Planificare inteligentă a turelor medicale · date private salvate în browserul tău
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-medium text-slate-600">
-            <span
-              className={`h-2 w-2 rounded-full ${busy ? "animate-pulse bg-amber-500" : "bg-emerald-500"}`}
-            />
+            <span className="h-2 w-2 rounded-full bg-emerald-500" />
             <span>{status}</span>
           </div>
         </div>
@@ -457,8 +495,7 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
             <button
               type="button"
               onClick={() => changeMonth(-1)}
-              disabled={busy}
-              className="no-print grid h-9 w-9 place-items-center rounded-lg border border-slate-200 bg-white text-xl font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              className="no-print grid h-9 w-9 place-items-center rounded-lg border border-slate-200 bg-white text-xl font-semibold text-slate-700 hover:bg-slate-50"
               aria-label="Luna anterioară"
             >
               ‹
@@ -474,8 +511,7 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
             <button
               type="button"
               onClick={() => changeMonth(1)}
-              disabled={busy}
-              className="no-print grid h-9 w-9 place-items-center rounded-lg border border-slate-200 bg-white text-xl font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+              className="no-print grid h-9 w-9 place-items-center rounded-lg border border-slate-200 bg-white text-xl font-semibold text-slate-700 hover:bg-slate-50"
               aria-label="Luna următoare"
             >
               ›
@@ -523,9 +559,8 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
             ))}
             <button
               type="button"
-              onClick={() => void handleGenerate()}
-              disabled={busy}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm shadow-blue-600/30 hover:bg-blue-700 disabled:opacity-50"
+              onClick={handleGenerate}
+              className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm shadow-blue-600/30 hover:bg-blue-700"
             >
               ✦ Generează
             </button>
@@ -536,7 +571,7 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
         <section className="no-print mb-4 flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => void handleExportBackup()}
+            onClick={handleExportBackup}
             className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
           >
             ↓ Backup complet JSON
@@ -569,7 +604,7 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
               defaultValue=""
               onChange={(e) => {
                 const v = versions.find((x) => x.id === Number(e.target.value));
-                if (v) commit(v.schedule, "Versiune restaurată în SQLite");
+                if (v) commit(v.schedule, "Versiune restaurată");
                 e.target.value = "";
               }}
               className="ml-auto rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600"
@@ -593,7 +628,7 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
                   Personal și preferințe — {MONTHS[month]} {year}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Preferințele sunt salvate în SQLite separat pentru fiecare lună
+                  Preferințele sunt salvate separat pentru fiecare lună în browserul tău
                 </p>
               </div>
               <button
@@ -616,7 +651,6 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
                     <input
                       value={member.name}
                       onChange={(e) => handleRenameStaff(member.id, e.target.value)}
-                      onBlur={(e) => void handleCommitRename(member.id, e.target.value)}
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-900"
                     />
                     <input
@@ -624,7 +658,7 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
                       placeholder="Indisponibil: ex. 3, 12"
                       defaultValue={pref.unavailable.join(", ")}
                       onBlur={(e) =>
-                        void handleUpdatePref(member.id, {
+                        handleUpdatePref(member.id, {
                           ...pref,
                           unavailable: parseDays(e.target.value, dates.length),
                         })
@@ -636,7 +670,7 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
                       placeholder="Preferat: ex. 5, 18"
                       defaultValue={pref.preferred.join(", ")}
                       onBlur={(e) =>
-                        void handleUpdatePref(member.id, {
+                        handleUpdatePref(member.id, {
                           ...pref,
                           preferred: parseDays(e.target.value, dates.length),
                         })
@@ -646,7 +680,7 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
                     <select
                       value={pref.preferredShift}
                       onChange={(e) =>
-                        void handleUpdatePref(member.id, {
+                        handleUpdatePref(member.id, {
                           ...pref,
                           preferredShift: e.target.value as Preference["preferredShift"],
                         })
@@ -673,13 +707,13 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
               <input
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && void handleAddStaff()}
+                onKeyDown={(e) => e.key === "Enter" && handleAddStaff()}
                 placeholder="Nume asistent nou"
                 className="w-64 rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900"
               />
               <button
                 type="button"
-                onClick={() => void handleAddStaff()}
+                onClick={handleAddStaff}
                 className="rounded-lg bg-blue-50 px-4 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100"
               >
                 + Adaugă
@@ -693,7 +727,7 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
             <div className="mb-4 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Necesar și reguli</h3>
-                <p className="text-xs text-slate-500">Salvate în SQLite și aplicate la generare/validare</p>
+                <p className="text-xs text-slate-500">Valorile sunt folosite la generare și validare</p>
               </div>
               <button
                 type="button"
@@ -718,7 +752,7 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
                     onChange={(e) => {
                       const v = Number.parseInt(e.target.value, 10);
                       const clamped = Number.isNaN(v) ? 0 : Math.max(0, Math.min(15, v));
-                      void handleUpdateRules({ ...rules, [key]: clamped });
+                      handleUpdateRules({ ...rules, [key]: clamped });
                     }}
                     className="w-14 rounded-md border border-slate-200 px-2 py-1 text-center font-bold text-slate-900"
                   />
@@ -1058,7 +1092,7 @@ export function ShiftManagerClient({ initialBundle }: { initialBundle: MonthBund
           </span>
           <span className="hidden text-slate-400 sm:inline">·</span>
           <span className="text-slate-500">
-            Bază de date SQLite · Scurtături: ⌘/Ctrl+Z (Undo), ⌘/Ctrl+S (Backup)
+            Date salvate privat în browser · Scurtături: ⌘/Ctrl+Z (Undo), ⌘/Ctrl+S (Backup)
           </span>
         </div>
         <button

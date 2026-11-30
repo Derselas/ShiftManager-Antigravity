@@ -6,7 +6,7 @@ const root = process.cwd();
 const pkgPath = resolve(root, "package.json");
 const versionFilePath = resolve(root, "lib/version.ts");
 
-const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
+const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
 const current = pkg.version ?? "1.0.0";
 const parts = current.split(".").map(Number);
 
