@@ -18,7 +18,7 @@ import {
   type StaffMember,
 } from "./types.ts";
 
-type WorkShift = "Z" | "T1" | "T2" | "N";
+type WorkShift = "Z" | "N" | "T1" | "T2" | "N8";
 
 export function generateSchedule(
   year: number,
@@ -32,15 +32,10 @@ export function generateSchedule(
 ): Schedule {
   if (staff.length === 0) return { ...pinnedOffDays };
 
-  const is8h = rules.shiftHours === 8;
-  const dayShift: "Z" | "T1" = is8h ? "T1" : "Z";
-  const hasAfternoon =
-    is8h && (rules.weekdayAfternoonMax > 0 || rules.weekendAfternoonMax > 0);
-
   const dates = monthDays(year, month);
   const previousDays = new Date(year, month, 0).getDate();
   const holidays = holidayMapWithNextYear(year);
-  const premiumTable = buildPremiumTable(dates, holidays, rules.shiftHours);
+  const premiumTable = buildPremiumTable(dates, holidays);
   const workingDays = countMonthWorkingDays(dates, holidays);
   const workdays = dates.map((d) => isWorkday(d, holidays));
   const weekKeys = dates.map((d) => weekKey(d));
@@ -71,26 +66,40 @@ export function generateSchedule(
 
   const preferredShift = (p: number) => prefs[staff[p].id]?.preferredShift ?? "any";
 
+  const personIs8h = (p: number) => norms[p].shiftHours === 8;
+  const personDayShift = (p: number): "Z" | "T1" => (personIs8h(p) ? "T1" : "Z");
+  const personNightShift = (p: number): "N" | "N8" => (personIs8h(p) ? "N8" : "N");
+
+  const hasAfternoon =
+    rules.weekdayAfternoonMax > 0 ||
+    rules.weekendAfternoonMax > 0 ||
+    staff.some((_, p) => preferredShift(p) === "T2" || preferredShift(p) === "8h");
+
   const personAllowsShift = (p: number, type: WorkShift): boolean => {
     const ps = preferredShift(p);
-    if (type === "N") {
-      if (!rules.hasNights) return false;
+    if (type === "N" || type === "N8") {
+      if (type === "N" && personIs8h(p)) return false;
+      if (type === "N8" && !personIs8h(p)) return false;
+      if (!rules.hasNights && ps !== "N8" && ps !== "N") return false;
       if (ps === "Z" || ps === "T1" || ps === "T2") return false;
+      return true;
     }
-    if (is8h) {
-      if (type === "T1" && ps === "T2") return false;
-      if (type === "T2" && (!hasAfternoon || ps === "T1")) return false;
-    }
-    return true;
+    if (type === "Z") return !personIs8h(p);
+    if (type === "T1") return personIs8h(p) && ps !== "T2" && ps !== "N8";
+    if (type === "T2") return personIs8h(p) && ps !== "T1" && ps !== "N8" && hasAfternoon;
+    return false;
   };
 
   const read = (p: number) =>
     staffShiftReader(out, previous, following, staff[p].id, dates.length, previousDays);
 
-  const dayLoad = (di: number, type: WorkShift): number => {
+  const coverageLoad = (di: number, bucket: "day" | "t2" | "night"): number => {
     let total = 0;
     for (let q = 0; q < staff.length; q++) {
-      if (out[shiftKey(staff[q].id, di)] === type) total++;
+      const s = out[shiftKey(staff[q].id, di)];
+      if (bucket === "day" && (s === "Z" || s === "T1")) total++;
+      if (bucket === "t2" && s === "T2") total++;
+      if (bucket === "night" && (s === "N" || s === "N8")) total++;
     }
     return total;
   };
@@ -99,8 +108,10 @@ export function generateSchedule(
     workdays[di] ? rules.weekdayDayMax : rules.weekendDayMax;
   const dayMin = (di: number): number =>
     workdays[di] ? rules.weekdayDayMin : rules.weekendDayMin;
-  const afternoonCap = (di: number): number =>
-    workdays[di] ? rules.weekdayAfternoonMax : rules.weekendAfternoonMax;
+  const afternoonCap = (di: number): number => {
+    const configured = workdays[di] ? rules.weekdayAfternoonMax : rules.weekendAfternoonMax;
+    return configured > 0 ? configured : hasAfternoon ? 2 : 0;
+  };
   const afternoonMin = (di: number): number =>
     workdays[di] ? rules.weekdayAfternoonMin : rules.weekendAfternoonMin;
 
@@ -112,13 +123,17 @@ export function generateSchedule(
     const id = staff[p].id;
     if (out[shiftKey(id, di)] || unavailable(p, di)) return false;
     if (totalWorked(p) >= norms[p].targetShifts) return false;
-    if (type === "N") {
-      const w = weekKeys[di];
-      let weekNights = 0;
-      for (let i = 0; i < dates.length; i++) {
-        if (weekKeys[i] === w && out[shiftKey(id, i)] === "N") weekNights++;
+    if (type === "N" || type === "N8") {
+      // Only enforce weeklyNights limit for regular mixed staff (not dedicated N8-only staff)
+      if (preferredShift(p) !== "N8") {
+        const w = weekKeys[di];
+        let weekNights = 0;
+        for (let i = 0; i < dates.length; i++) {
+          const s = out[shiftKey(id, i)];
+          if (weekKeys[i] === w && (s === "N" || s === "N8")) weekNights++;
+        }
+        if (weekNights >= rules.weeklyNights) return false;
       }
-      if (weekNights >= rules.weeklyNights) return false;
     }
     return restConflicts(read(p), di, type, restOpts).length === 0;
   };
@@ -133,7 +148,7 @@ export function generateSchedule(
         if (unavailable(p, i)) return false;
         if (!personAllowsShift(p, s)) return false;
       }
-      if (s === "N") {
+      if ((s === "N" || s === "N8") && preferredShift(p) !== "N8") {
         const w = weekKeys[i];
         weeks[w] = (weeks[w] || 0) + 1;
         if (weeks[w] > rules.weeklyNights) return false;
@@ -143,14 +158,15 @@ export function generateSchedule(
     return true;
   };
 
-  // Phase 1: Night shifts (when category includes nights)
-  if (rules.hasNights && rules.nightMax > 0) {
-    const maxTargetNights = Math.max(0, ...norms.map((n) => n.targetNights));
+  // Phase 1: Night shifts (N for 12h staff, N8 for 8h staff)
+  const maxTargetNights = Math.max(0, ...norms.map((n) => n.targetNights));
+  if (maxTargetNights > 0) {
+    const nightCap = Math.max(1, rules.nightMax);
     const nightOrder = staff
       .map((_, p) => p)
       .sort((a, b) => {
-        const prefA = preferredShift(a) === "N" ? -1 : 0;
-        const prefB = preferredShift(b) === "N" ? -1 : 0;
+        const prefA = preferredShift(a) === "N8" || preferredShift(a) === "N" ? -1 : 0;
+        const prefB = preferredShift(b) === "N8" || preferredShift(b) === "N" ? -1 : 0;
         return prefA - prefB || a - b;
       });
 
@@ -158,18 +174,20 @@ export function generateSchedule(
       for (const p of nightOrder) {
         if (counts[p].n >= norms[p].targetNights) continue;
         const id = staff[p].id;
+        const nType = personNightShift(p);
+        const dType = personDayShift(p);
         const preferredAnchor = (round * 7 + p * 3 + round * p) % dates.length;
         const average = counts.reduce((sum, c) => sum + c.p, 0) / Math.max(1, staff.length);
 
         const candidates = dates
           .map((_, i) => i)
           .sort((a, b) => {
-            const loadDiff = dayLoad(a, "N") - dayLoad(b, "N");
+            const loadDiff = coverageLoad(a, "night") - coverageLoad(b, "night");
             if (loadDiff !== 0) return loadDiff;
             const pairPremA =
-              premiumTable.N[a] + (!is8h && a > 0 ? premiumTable[dayShift][a - 1] : 0);
+              premiumTable[nType][a] + (!personIs8h(p) && a > 0 ? premiumTable[dType][a - 1] : 0);
             const pairPremB =
-              premiumTable.N[b] + (!is8h && b > 0 ? premiumTable[dayShift][b - 1] : 0);
+              premiumTable[nType][b] + (!personIs8h(p) && b > 0 ? premiumTable[dType][b - 1] : 0);
             const balDiff =
               Math.abs(counts[p].p + pairPremA - average) -
               Math.abs(counts[p].p + pairPremB - average);
@@ -181,31 +199,31 @@ export function generateSchedule(
           });
 
         const di = candidates.find((i) => {
-          if (!can(p, i, "N") || dayLoad(i, "N") >= rules.nightMax) return false;
-          if (is8h || i === 0 || totalDayLike(p) >= norms[p].dayTarget) return true;
-          return can(p, i - 1, dayShift) && dayLoad(i - 1, dayShift) < dayCap(i - 1);
+          if (!can(p, i, nType) || coverageLoad(i, "night") >= nightCap) return false;
+          if (personIs8h(p) || i === 0 || totalDayLike(p) >= norms[p].dayTarget) return true;
+          return can(p, i - 1, dType) && coverageLoad(i - 1, "day") < dayCap(i - 1);
         });
 
         if (di !== undefined) {
           if (
-            !is8h &&
+            !personIs8h(p) &&
             di > 0 &&
             totalDayLike(p) < norms[p].dayTarget &&
-            can(p, di - 1, dayShift)
+            can(p, di - 1, dType)
           ) {
-            out[shiftKey(id, di - 1)] = dayShift;
+            out[shiftKey(id, di - 1)] = dType;
             counts[p].d++;
-            counts[p].p += premiumTable[dayShift][di - 1];
+            counts[p].p += premiumTable[dType][di - 1];
           }
-          out[shiftKey(id, di)] = "N";
+          out[shiftKey(id, di)] = nType;
           counts[p].n++;
-          counts[p].p += premiumTable.N[di];
+          counts[p].p += premiumTable[nType][di];
         }
       }
     }
   }
 
-  // Phase 2: Afternoon shifts (T2) in 8h 3-shift mode + Day/Morning shifts (Z / T1)
+  // Phase 2: Afternoon shifts (T2) + Day/Morning shifts (Z / T1)
   const ordered = dates
     .map((_, i) => i)
     .sort((a, b) => {
@@ -221,19 +239,20 @@ export function generateSchedule(
     });
 
   if (hasAfternoon) {
-    // Fill minimum T2 coverage first so every day gets its afternoon coverage
     let guardT2 = 0;
     while (counts.some((_, p) => totalDayLike(p) < norms[p].dayTarget) && guardT2++ < 400) {
       let changed = false;
       for (const di of ordered) {
-        if (dayLoad(di, "T2") >= afternoonCap(di)) continue;
-        // Prefer filling up to afternoonMin first, then balance with T1
-        const needMin = dayLoad(di, "T2") < afternoonMin(di);
-        if (!needMin && dayLoad(di, "T1") < dayMin(di)) continue;
-
+        if (coverageLoad(di, "t2") >= afternoonCap(di)) continue;
+        const needMin = coverageLoad(di, "t2") < afternoonMin(di);
         const people = staff
           .map((_, p) => p)
-          .filter((p) => totalDayLike(p) < norms[p].dayTarget && can(p, di, "T2"))
+          .filter(
+            (p) =>
+              totalDayLike(p) < norms[p].dayTarget &&
+              can(p, di, "T2") &&
+              (needMin || preferredShift(p) === "T2" || coverageLoad(di, "day") >= dayMin(di)),
+          )
           .sort((a, b) => {
             const prefA = preferredShift(a) === "T2" ? -4 : 0;
             const prefB = preferredShift(b) === "T2" ? -4 : 0;
@@ -260,22 +279,22 @@ export function generateSchedule(
     }
   }
 
-  // Phase 2b: Fill Day / Morning shifts (Z in 12h mode, T1 in 8h mode)
+  // Phase 2b: Fill Day / Morning shifts (Z for 12h staff, T1 for 8h staff)
   let guard = 0;
   while (counts.some((_, p) => totalDayLike(p) < norms[p].dayTarget) && guard++ < 600) {
     let changed = false;
     for (const di of ordered) {
-      if (dayLoad(di, dayShift) >= dayCap(di)) continue;
+      if (coverageLoad(di, "day") >= dayCap(di)) continue;
       const people = staff
         .map((_, p) => p)
-        .filter((p) => totalDayLike(p) < norms[p].dayTarget && can(p, di, dayShift))
+        .filter((p) => totalDayLike(p) < norms[p].dayTarget && can(p, di, personDayShift(p)))
         .sort((a, b) => {
           const an = di + 1 < dates.length && out[shiftKey(staff[a].id, di + 1)] === "N" ? -4 : 0;
           const bn = di + 1 < dates.length && out[shiftKey(staff[b].id, di + 1)] === "N" ? -4 : 0;
           const ap = prefersDay(a, di) ? -2 : 0;
           const bp = prefersDay(b, di) ? -2 : 0;
-          const as = preferredShift(a) === dayShift ? -2 : 0;
-          const bs = preferredShift(b) === dayShift ? -2 : 0;
+          const as = preferredShift(a) === personDayShift(a) ? -2 : 0;
+          const bs = preferredShift(b) === personDayShift(b) ? -2 : 0;
           return (
             an - bn ||
             ap - bp ||
@@ -287,39 +306,43 @@ export function generateSchedule(
         });
       if (people.length > 0) {
         const p = people[0];
-        out[shiftKey(staff[p].id, di)] = dayShift;
+        const dType = personDayShift(p);
+        out[shiftKey(staff[p].id, di)] = dType;
         counts[p].d++;
-        counts[p].p += premiumTable[dayShift][di];
+        counts[p].p += premiumTable[dType][di];
         changed = true;
       }
     }
     if (!changed) break;
   }
 
-  // Phase 3: Greedy completion of remaining shifts (dayShift, or T2 in 8h mode)
+  // Phase 3: Greedy completion of remaining shifts
   for (let p = 0; p < staff.length; p++) {
+    const dType = personDayShift(p);
     for (
       let attempt = 0;
       totalDayLike(p) < norms[p].dayTarget && attempt < dates.length * 2;
       attempt++
     ) {
-      const typesToTry: ("Z" | "T1" | "T2")[] = hasAfternoon ? [dayShift, "T2"] : [dayShift];
+      const typesToTry: ("Z" | "T1" | "T2")[] =
+        personIs8h(p) && hasAfternoon ? [dType, "T2"] : [dType];
       let placed = false;
       for (const sType of typesToTry) {
+        const bucket = sType === "T2" ? "t2" : "day";
         const capFn = sType === "T2" ? afternoonCap : dayCap;
         const candidates = dates
           .map((_, i) => i)
           .filter((i) => can(p, i, sType))
           .sort((a, b) => {
-            const loadA = dayLoad(a, sType);
-            const loadB = dayLoad(b, sType);
+            const loadA = coverageLoad(a, bucket);
+            const loadB = coverageLoad(b, bucket);
             return (
               Number(loadA >= capFn(a)) - Number(loadB >= capFn(b)) ||
               loadA - loadB ||
               premiumTable[sType][a] - premiumTable[sType][b]
             );
           });
-        const di = candidates.find((i) => dayLoad(i, sType) < capFn(i));
+        const di = candidates.find((i) => coverageLoad(i, bucket) < capFn(i));
         if (di !== undefined) {
           out[shiftKey(staff[p].id, di)] = sType;
           if (sType === "T2") counts[p].t2++;
@@ -335,38 +358,43 @@ export function generateSchedule(
 
   // Phase 4: 1-hop displacement repair if a day is at capacity.
   for (let p = 0; p < staff.length; p++) {
+    const dType = personDayShift(p);
     while (totalDayLike(p) < norms[p].dayTarget) {
       let repaired = false;
       for (let di = 0; di < dates.length && !repaired; di++) {
-        if (!can(p, di, dayShift)) continue;
+        if (!can(p, di, dType)) continue;
         const occupants = staff
           .map((_, q) => q)
-          .filter((q) => out[shiftKey(staff[q].id, di)] === dayShift);
+          .filter((q) => {
+            const s = out[shiftKey(staff[q].id, di)];
+            return s === "Z" || s === "T1";
+          });
         if (occupants.length < dayCap(di)) {
-          out[shiftKey(staff[p].id, di)] = dayShift;
+          out[shiftKey(staff[p].id, di)] = dType;
           counts[p].d++;
-          counts[p].p += premiumTable[dayShift][di];
+          counts[p].p += premiumTable[dType][di];
           repaired = true;
           break;
         }
         for (const q of occupants) {
           const qId = staff[q].id;
+          const qType = out[shiftKey(qId, di)] as "Z" | "T1";
           delete out[shiftKey(qId, di)];
           counts[q].d--;
           const replacement = dates.findIndex(
-            (_, i) => i !== di && can(q, i, dayShift) && dayLoad(i, dayShift) < dayCap(i),
+            (_, i) => i !== di && can(q, i, qType) && coverageLoad(i, "day") < dayCap(i),
           );
           if (replacement !== -1) {
-            out[shiftKey(qId, replacement)] = dayShift;
+            out[shiftKey(qId, replacement)] = qType;
             counts[q].d++;
-            counts[q].p += premiumTable[dayShift][replacement] - premiumTable[dayShift][di];
-            out[shiftKey(staff[p].id, di)] = dayShift;
+            counts[q].p += premiumTable[qType][replacement] - premiumTable[qType][di];
+            out[shiftKey(staff[p].id, di)] = dType;
             counts[p].d++;
-            counts[p].p += premiumTable[dayShift][di];
+            counts[p].p += premiumTable[dType][di];
             repaired = true;
             break;
           }
-          out[shiftKey(qId, di)] = dayShift;
+          out[shiftKey(qId, di)] = qType;
           counts[q].d++;
         }
       }
@@ -374,34 +402,35 @@ export function generateSchedule(
     }
   }
 
-  // Phase 5a: Move dayShift from days above minimum to understaffed days.
+  // Phase 5a: Move day/morning shifts from days above minimum to understaffed days.
   for (let attempt = 0; attempt < 120; attempt++) {
-    const underIndex = dates.findIndex((_, i) => dayLoad(i, dayShift) < dayMin(i));
+    const underIndex = dates.findIndex((_, i) => coverageLoad(i, "day") < dayMin(i));
     if (underIndex === -1) break;
     let moved = false;
     for (let p = 0; p < staff.length && !moved; p++) {
       const id = staff[p].id;
+      const dType = personDayShift(p);
       if (out[shiftKey(id, underIndex)] || unavailable(p, underIndex)) continue;
       for (let source = 0; source < dates.length; source++) {
-        if (out[shiftKey(id, source)] !== dayShift) continue;
-        if (dayLoad(source, dayShift) <= dayMin(source)) continue;
+        if (out[shiftKey(id, source)] !== dType) continue;
+        if (coverageLoad(source, "day") <= dayMin(source)) continue;
         delete out[shiftKey(id, source)];
-        out[shiftKey(id, underIndex)] = dayShift;
+        out[shiftKey(id, underIndex)] = dType;
         if (validPerson(p)) {
           moved = true;
           break;
         }
         delete out[shiftKey(id, underIndex)];
-        out[shiftKey(id, source)] = dayShift;
+        out[shiftKey(id, source)] = dType;
       }
     }
     if (!moved) break;
   }
 
-  // Phase 5b: Move T2 shifts if understaffed in 8h mode.
+  // Phase 5b: Move T2 shifts if understaffed.
   if (hasAfternoon) {
     for (let attempt = 0; attempt < 120; attempt++) {
-      const underIndex = dates.findIndex((_, i) => dayLoad(i, "T2") < afternoonMin(i));
+      const underIndex = dates.findIndex((_, i) => coverageLoad(i, "t2") < afternoonMin(i));
       if (underIndex === -1) break;
       let moved = false;
       for (let p = 0; p < staff.length && !moved; p++) {
@@ -409,7 +438,7 @@ export function generateSchedule(
         if (out[shiftKey(id, underIndex)] || unavailable(p, underIndex)) continue;
         for (let source = 0; source < dates.length; source++) {
           if (out[shiftKey(id, source)] !== "T2") continue;
-          if (dayLoad(source, "T2") <= afternoonMin(source)) continue;
+          if (coverageLoad(source, "t2") <= afternoonMin(source)) continue;
           delete out[shiftKey(id, source)];
           out[shiftKey(id, underIndex)] = "T2";
           if (validPerson(p)) {
@@ -427,23 +456,24 @@ export function generateSchedule(
   // Phase 5c: Move Night shifts from nights above nightMin to understaffed nights.
   if (rules.hasNights && rules.nightMin > 0) {
     for (let attempt = 0; attempt < 120; attempt++) {
-      const underIndex = dates.findIndex((_, i) => dayLoad(i, "N") < rules.nightMin);
+      const underIndex = dates.findIndex((_, i) => coverageLoad(i, "night") < rules.nightMin);
       if (underIndex === -1) break;
       let moved = false;
       for (let p = 0; p < staff.length && !moved; p++) {
         const id = staff[p].id;
+        const nType = personNightShift(p);
         if (out[shiftKey(id, underIndex)] || unavailable(p, underIndex)) continue;
         for (let source = 0; source < dates.length; source++) {
-          if (out[shiftKey(id, source)] !== "N") continue;
-          if (dayLoad(source, "N") <= rules.nightMin) continue;
+          if (out[shiftKey(id, source)] !== nType) continue;
+          if (coverageLoad(source, "night") <= rules.nightMin) continue;
           delete out[shiftKey(id, source)];
-          out[shiftKey(id, underIndex)] = "N";
+          out[shiftKey(id, underIndex)] = nType;
           if (validPerson(p)) {
             moved = true;
             break;
           }
           delete out[shiftKey(id, underIndex)];
-          out[shiftKey(id, source)] = "N";
+          out[shiftKey(id, source)] = nType;
         }
       }
       if (!moved) break;

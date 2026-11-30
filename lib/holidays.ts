@@ -106,24 +106,29 @@ export function computePremiumHours(
   date: Date,
   shift: Shift | undefined,
   holidays: Record<string, string>,
-  shiftHours: 8 | 12 = 12,
 ): number {
-  if (shift !== "Z" && shift !== "T1" && shift !== "T2" && shift !== "N") return 0;
+  if (shift !== "Z" && shift !== "N" && shift !== "T1" && shift !== "T2" && shift !== "N8") {
+    return 0;
+  }
   const start = new Date(date);
   let startHour = 7;
-  let totalMinutes = shiftHours * 60;
+  let totalMinutes = 720;
   if (shift === "Z") {
     startHour = 7;
-    totalMinutes = shiftHours * 60;
+    totalMinutes = 720;
+  } else if (shift === "N") {
+    startHour = 19;
+    totalMinutes = 720;
   } else if (shift === "T1") {
     startHour = 7;
     totalMinutes = 480;
   } else if (shift === "T2") {
-    startHour = 15;
+    startHour = 14;
     totalMinutes = 480;
-  } else if (shift === "N") {
-    startHour = shiftHours === 8 ? 23 : 19;
-    totalMinutes = shiftHours === 8 ? 480 : 720;
+  } else if (shift === "N8") {
+    // 22:00–07:00 (counted as 8h paid night shift, 22:00–06:00 window)
+    startHour = 22;
+    totalMinutes = 480;
   }
   start.setHours(startHour, 0, 0, 0);
   let minutes = 0;
@@ -136,9 +141,10 @@ export function computePremiumHours(
 
 export interface PremiumTable {
   Z: number[];
+  N: number[];
   T1: number[];
   T2: number[];
-  N: number[];
+  N8: number[];
 }
 
 /**
@@ -148,13 +154,13 @@ export interface PremiumTable {
 export function buildPremiumTable(
   dates: Date[],
   holidays: Record<string, string>,
-  shiftHours: 8 | 12 = 12,
 ): PremiumTable {
   return {
-    Z: dates.map((d) => computePremiumHours(d, "Z", holidays, shiftHours)),
-    T1: dates.map((d) => computePremiumHours(d, "T1", holidays, 8)),
-    T2: dates.map((d) => computePremiumHours(d, "T2", holidays, 8)),
-    N: dates.map((d) => computePremiumHours(d, "N", holidays, shiftHours)),
+    Z: dates.map((d) => computePremiumHours(d, "Z", holidays)),
+    N: dates.map((d) => computePremiumHours(d, "N", holidays)),
+    T1: dates.map((d) => computePremiumHours(d, "T1", holidays)),
+    T2: dates.map((d) => computePremiumHours(d, "T2", holidays)),
+    N8: dates.map((d) => computePremiumHours(d, "N8", holidays)),
   };
 }
 
@@ -164,9 +170,10 @@ export function lookupPremiumHours(
   shift: Shift | undefined,
 ): number {
   if (shift === "Z") return table.Z[dayIndex] ?? 0;
+  if (shift === "N") return table.N[dayIndex] ?? 0;
   if (shift === "T1") return table.T1[dayIndex] ?? 0;
   if (shift === "T2") return table.T2[dayIndex] ?? 0;
-  if (shift === "N") return table.N[dayIndex] ?? 0;
+  if (shift === "N8") return table.N8[dayIndex] ?? 0;
   return 0;
 }
 

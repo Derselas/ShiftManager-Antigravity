@@ -1,4 +1,4 @@
-export type Shift = "Z" | "T1" | "T2" | "N" | "C" | "L";
+export type Shift = "Z" | "N" | "T1" | "T2" | "N8" | "C" | "L";
 
 export type CategoryColor = "blue" | "green" | "lightblue" | "violet" | "amber" | "rose";
 
@@ -44,7 +44,7 @@ export type Schedule = Record<string, Shift>;
  * - "T2": Afternoon only (8h mode)
  * - "N": Prefers night shifts
  */
-export type PreferredShift = "any" | "Z" | "T1" | "T2" | "N";
+export type PreferredShift = "any" | "Z" | "N" | "T1" | "T2" | "N8" | "8h";
 
 export interface Preference {
   unavailable: number[];
@@ -66,6 +66,7 @@ export interface StaffStats {
   t1: number;
   t2: number;
   n: number;
+  n8: number;
   c: number;
   l: number;
   workingLeaveDays: number;

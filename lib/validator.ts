@@ -7,7 +7,12 @@ import {
   weekKey,
 } from "./holidays.ts";
 import { computePersonNorm, countMonthWorkingDays } from "./norm.ts";
-import { isWorkShift, restConflicts, staffShiftReader } from "./rest-rules.ts";
+import {
+  isWorkShift,
+  restConflicts,
+  shiftDurationHours,
+  staffShiftReader,
+} from "./rest-rules.ts";
 import {
   shiftKey,
   type DayCoverage,
@@ -36,7 +41,7 @@ export function validateSchedule(
   const dates = monthDays(year, month);
   const previousDays = new Date(year, month, 0).getDate();
   const holidays = holidayMapWithNextYear(year);
-  const premiumTable = buildPremiumTable(dates, holidays, rules.shiftHours);
+  const premiumTable = buildPremiumTable(dates, holidays);
   const monthWorkingDays = countMonthWorkingDays(dates, holidays);
   const restOpts = {
     shiftHours: rules.shiftHours,
@@ -58,8 +63,10 @@ export function validateSchedule(
     let t1 = 0;
     let t2 = 0;
     let n = 0;
+    let n8 = 0;
     let c = 0;
     let l = 0;
+    let total = 0;
     let premium = 0;
 
     for (let i = 0; i < dates.length; i++) {
@@ -68,8 +75,10 @@ export function validateSchedule(
       if (s === "T1") t1++;
       if (s === "T2") t2++;
       if (s === "N") n++;
+      if (s === "N8") n8++;
       if (s === "C") c++;
       if (s === "L") l++;
+      total += shiftDurationHours(s);
       premium += lookupPremiumHours(premiumTable, i, s);
     }
 
@@ -83,13 +92,14 @@ export function validateSchedule(
       monthWorkingDays,
       memberPref,
     );
-    const total = (z + t1 + t2 + n) * rules.shiftHours;
+    const totalNights = n + n8;
     const diff = total - norm.targetHours;
     stats[member.id] = {
       z,
       t1,
       t2,
-      n,
+      n: totalNights,
+      n8,
       c,
       l,
       workingLeaveDays: norm.workingLeaveDays,
@@ -114,10 +124,8 @@ export function validateSchedule(
     for (let i = 0; i < dates.length; i++) {
       const k = shiftKey(member.id, i);
       const s = schedule[k];
-      if (s === "N") {
-        if (!rules.hasNights) {
-          warn(k, `${member.name}: categoria nu include ture de noapte (ziua ${i + 1})`);
-        } else if (
+      if (s === "N" || s === "N8") {
+        if (
           memberPref?.preferredShift === "Z" ||
           memberPref?.preferredShift === "T1" ||
           memberPref?.preferredShift === "T2"
@@ -133,18 +141,21 @@ export function validateSchedule(
       for (const other of restConflicts(reader, i, s, restOpts)) {
         if (other >= 0 && other < dates.length && other < i) continue;
         const otherShift = reader(other);
-        const night = s === "N" || otherShift === "N";
-        const t2ToT1 = (s === "T2" && otherShift === "T1") || (s === "T1" && otherShift === "T2");
+        const is12hNight = s === "N" || otherShift === "N";
+        const is8hNight = s === "N8" || otherShift === "N8";
+        const t2ToMorning =
+          (s === "T2" && (otherShift === "T1" || otherShift === "Z")) ||
+          ((s === "T1" || s === "Z") && otherShift === "T2");
         const otherDate = new Date(year, month, other + 1).toLocaleDateString("ro-RO");
         warn(
           k,
-          night
-            ? is8h
-              ? `${member.name}: după noapte (8h), ziua următoare trebuie liberă (${i + 1} / ${otherDate})`
-              : `${member.name}: după noapte, ziua ieșirii și următoarea trebuie libere (conflict ${i + 1} / ${otherDate})`
-            : t2ToT1
-              ? `${member.name}: repaus sub 12h între T2 (după-masă) și T1 (dimineață) (${i + 1} / ${otherDate})`
-              : `${member.name}: repaus sub 24h după tura de zi (${i + 1} / ${otherDate})`,
+          is12hNight
+            ? `${member.name}: după noapte (12h), ziua ieșirii și următoarea trebuie libere (conflict ${i + 1} / ${otherDate})`
+            : is8hNight
+              ? `${member.name}: după noapte 22–07 (N8), ziua următoare trebuie liberă (${i + 1} / ${otherDate})`
+              : t2ToMorning
+                ? `${member.name}: repaus sub 12h între T2 (14–22) și tura de dimineață (${i + 1} / ${otherDate})`
+                : `${member.name}: repaus sub 24h după tura de zi (${i + 1} / ${otherDate})`,
         );
         if (other >= 0 && other < dates.length) {
           (cellWarnings[shiftKey(member.id, other)] ??= []).push("Repaus insuficient");
@@ -152,7 +163,7 @@ export function validateSchedule(
       }
     }
 
-    if (rules.hasNights) {
+    if (rules.hasNights && memberPref?.preferredShift !== "N8") {
       for (const [w, list] of Object.entries(weeks)) {
         if (list.length > rules.weeklyNights) {
           for (const i of list) {
@@ -160,8 +171,8 @@ export function validateSchedule(
           }
         }
       }
-      if (n !== norm.targetNights) {
-        warnings.push(`${prefix}${member.name}: ${n} nopți din ${norm.targetNights}`);
+      if (totalNights !== norm.targetNights) {
+        warnings.push(`${prefix}${member.name}: ${totalNights} nopți din ${norm.targetNights}`);
       }
     }
 
@@ -181,7 +192,7 @@ export function validateSchedule(
       const s = schedule[shiftKey(member.id, i)];
       if (s === "Z" || s === "T1") d++;
       if (s === "T2") t2++;
-      if (s === "N") n++;
+      if (s === "N" || s === "N8") n++;
     }
     const minD = wd ? rules.weekdayDayMin : rules.weekendDayMin;
     const maxD = wd ? rules.weekdayDayMax : rules.weekendDayMax;

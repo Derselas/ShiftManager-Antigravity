@@ -59,7 +59,14 @@ function safeParse<T>(raw: string | null, fallback: T): T {
 
 function normalizeShift(value: unknown): Shift | null {
   if (value === "D" || value === "Z") return "Z";
-  if (value === "T1" || value === "T2" || value === "N" || value === "C" || value === "L") {
+  if (
+    value === "T1" ||
+    value === "T2" ||
+    value === "N" ||
+    value === "N8" ||
+    value === "C" ||
+    value === "L"
+  ) {
     return value;
   }
   return null;
@@ -159,7 +166,11 @@ export function migratePreferencesKeys(
       preferredShift:
         rawShift === "D" || rawShift === "Z"
           ? "Z"
-          : rawShift === "T1" || rawShift === "T2" || rawShift === "N"
+          : rawShift === "T1" ||
+              rawShift === "T2" ||
+              rawShift === "N" ||
+              rawShift === "N8" ||
+              rawShift === "8h"
             ? rawShift
             : "any",
     };

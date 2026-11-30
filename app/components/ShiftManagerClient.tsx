@@ -100,6 +100,7 @@ export function ShiftManagerClient() {
   });
 
   const [panel, setPanel] = useState<"staff" | "rules" | "stats" | null>(null);
+  const [paintShift, setPaintShift] = useState<"cycle" | "Z" | "N" | "T1" | "T2" | "N8" | "C" | "L" | "clear">("cycle");
   const [newName, setNewName] = useState("");
   const [newMemberCatId, setNewMemberCatId] = useState<string>(DEFAULT_CATEGORIES[0].id);
   const [dragKey, setDragKey] = useState<string | null>(null);
@@ -349,27 +350,34 @@ export function ShiftManagerClient() {
     setMonth(d.getMonth());
   };
 
-  const handleCycle = (member: StaffMember, dayIndex: number) => {
-    const cat = staffCategoryMap.get(member.categoryId);
-    const is8h = cat?.rules.shiftHours === 8;
-    const hasNights = cat?.rules.hasNights ?? true;
-    const hasAfternoon =
-      is8h &&
-      ((cat?.rules.weekdayAfternoonMax ?? 0) > 0 || (cat?.rules.weekendAfternoonMax ?? 0) > 0);
-
-    const sequence: ("Z" | "T1" | "T2" | "N" | "C" | "L")[] = is8h
-      ? [
-          "T1",
-          ...(hasAfternoon ? (["T2"] as const) : []),
-          ...(hasNights ? (["N"] as const) : []),
-          "C",
-          "L",
-        ]
-      : ["Z", ...(hasNights ? (["N"] as const) : []), "C", "L"];
-
+  const handleCellClick = (member: StaffMember, dayIndex: number) => {
     const next = { ...schedule };
     const k = shiftKey(member.id, dayIndex);
     const current = next[k];
+
+    if (paintShift === "clear") {
+      if (!current) return;
+      delete next[k];
+      commit(next);
+      return;
+    }
+
+    if (paintShift !== "cycle") {
+      if (current === paintShift) delete next[k];
+      else next[k] = paintShift;
+      commit(next);
+      return;
+    }
+
+    const sequence: ("Z" | "N" | "T1" | "T2" | "N8" | "C" | "L")[] = [
+      "Z",
+      "N",
+      "T1",
+      "T2",
+      "N8",
+      "C",
+      "L",
+    ];
     if (!current) {
       next[k] = sequence[0];
     } else {
@@ -916,11 +924,10 @@ export function ShiftManagerClient() {
             <div className="space-y-2">
               {visibleStaff.map((member) => {
                 const pref = getPref(member.id);
-                const cat = staffCategoryMap.get(member.categoryId);
                 return (
                   <div
                     key={member.id}
-                    className="grid grid-cols-1 items-center gap-2 rounded-xl border border-slate-200 p-2.5 md:grid-cols-[1.1fr_1fr_0.9fr_0.9fr_0.75fr_auto]"
+                    className="grid grid-cols-1 items-center gap-2 rounded-xl border border-slate-200 p-2.5 md:grid-cols-[1.1fr_1fr_0.9fr_0.9fr_1.05fr_auto]"
                   >
                     <input
                       value={member.name}
@@ -972,27 +979,13 @@ export function ShiftManagerClient() {
                       }
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800"
                     >
-                      {cat?.rules.shiftHours === 8 ? (
-                        <>
-                          <option value="any">
-                            Oricare (T1{cat.rules.weekdayAfternoonMax > 0 ? "+T2" : ""}
-                            {cat.rules.hasNights ? "+N" : ""})
-                          </option>
-                          <option value="T1">Doar Dimineață (T1)</option>
-                          {(cat.rules.weekdayAfternoonMax > 0 ||
-                            cat.rules.weekendAfternoonMax > 0) && (
-                            <option value="T2">Doar După-masă (T2)</option>
-                          )}
-                          <option value="Z">Doar Zi (fără nopți)</option>
-                          {cat.rules.hasNights && <option value="N">Preferă Noapte (N)</option>}
-                        </>
-                      ) : (
-                        <>
-                          <option value="any">Oricare (Z + N)</option>
-                          <option value="Z">Doar Zi (fără nopți)</option>
-                          {cat?.rules.hasNights && <option value="N">Preferă Noapte (N)</option>}
-                        </>
-                      )}
+                      <option value="any">Oricare (12h: Z + N)</option>
+                      <option value="Z">Tură Zi 12h (Z, fără nopți)</option>
+                      <option value="N">Tură Noapte 12h (N)</option>
+                      <option value="T1">8h Dimineață (T1: 07–15)</option>
+                      <option value="T2">8h După-masă (T2: 14–22)</option>
+                      <option value="N8">8h Noapte (N8: 22–07)</option>
+                      <option value="8h">8h 3 schimburi (T1+T2+N8)</option>
                     </select>
                     <button
                       type="button"
@@ -1325,7 +1318,42 @@ export function ShiftManagerClient() {
 
         {/* Unified / Per-Category Calendar Table */}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="no-print flex flex-wrap items-center gap-4 border-b border-slate-200 px-4 py-2.5 text-[11px] text-slate-600">
+          {/* Quick-Paint Universal Shift Bar + Legend */}
+          <div className="no-print flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-slate-50/70 px-4 py-2 text-[11px]">
+            <span className="mr-1 font-bold text-slate-500">Selectare rapidă:</span>
+            {(
+              [
+                ["cycle", "Ciclic", "Click ciclează Z → N → T1 → T2 → N8 → C → L"],
+                ["Z", "Z (12h 07–19)", "Tură Zi 12 ore (07:00–19:00)"],
+                ["N", "N (12h 19–07)", "Tură Noapte 12 ore (19:00–07:00)"],
+                ["T1", "T1 (8h 07–15)", "Tură 8 ore Dimineață (07:00–15:00)"],
+                ["T2", "T2 (8h 14–22)", "Tură 8 ore După-masă (14:00–22:00)"],
+                ["N8", "N8 (8h 22–07)", "Tură 8 ore Noapte (22:00–07:00)"],
+                ["C", "C (Concediu)", "Concediu (scade norma)"],
+                ["L", "L (Liber)", "Liber (ocolit la generare)"],
+                ["clear", "✕ Șterge", "Șterge tura din celulă"],
+              ] as const
+            ).map(([mode, label, title]) => {
+              const active = paintShift === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  title={title}
+                  onClick={() => setPaintShift(mode)}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+                    active
+                      ? "border-slate-900 bg-slate-900 text-white shadow-sm"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="no-print flex flex-wrap items-center gap-3.5 border-b border-slate-200 px-4 py-2 text-[11px] text-slate-600">
             {visibleCategories.map((cat) => (
               <span key={cat.id} className="flex items-center gap-1.5 font-semibold">
                 <i className={`inline-block h-2.5 w-2.5 rounded-sm ${CATEGORY_THEMES[cat.color].dot}`} />
@@ -1341,13 +1369,14 @@ export function ShiftManagerClient() {
               />{" "}
               Zi (Z / T1)
             </span>
-            {visibleCategories.some((c) => c.rules.shiftHours === 8) && (
-              <span className="flex items-center gap-1.5">
-                <i className="inline-block h-2.5 w-2.5 rounded-sm bg-amber-400" /> După-masă (T2)
-              </span>
-            )}
             <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-500" /> Noapte (N)
+              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-amber-400" /> După-masă (T2)
+            </span>
+            <span className="flex items-center gap-1.5">
+              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-500" /> Noapte 12h (N)
+            </span>
+            <span className="flex items-center gap-1.5">
+              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-indigo-500" /> Noapte 8h (N8: 22–07)
             </span>
             <span className="flex items-center gap-1.5">
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Concediu (C)
@@ -1357,15 +1386,6 @@ export function ShiftManagerClient() {
             </span>
             <span className="flex items-center gap-1.5">
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-rose-500" /> Problemă
-            </span>
-            <span className="ml-auto text-slate-400">
-              Click:{" "}
-              {activeCategory?.rules.shiftHours === 8
-                ? `T1 → ${activeCategory.rules.weekdayAfternoonMax > 0 ? "T2 → " : ""}${
-                    activeCategory.rules.hasNights ? "N → " : ""
-                  }C → L → gol`
-                : `Z → ${activeCategory && !activeCategory.rules.hasNights ? "C → L → gol" : "N → C → L → gol"}`}{" "}
-              · trage pentru mutare
             </span>
           </div>
 
@@ -1492,8 +1512,11 @@ export function ShiftManagerClient() {
 
                               const tips = [
                                 problem,
+                                shift === "Z" ? "Zi 07:00–19:00 (12h)" : "",
+                                shift === "N" ? "Noapte 19:00–07:00 (12h)" : "",
                                 shift === "T1" ? "Dimineață 07:00–15:00 (8h)" : "",
-                                shift === "T2" ? "După-masă 15:00–23:00 (8h)" : "",
+                                shift === "T2" ? "După-masă 14:00–22:00 (8h)" : "",
+                                shift === "N8" ? "Noapte 22:00–07:00 (8h)" : "",
                                 shift === "L" ? "Liber (zi ocolită la generare)" : "",
                                 isUnavail ? "Zi indisponibilă" : "",
                                 isPref ? "Zi preferată" : "",
@@ -1507,11 +1530,13 @@ export function ShiftManagerClient() {
                                     ? "border border-amber-300 bg-amber-100/90 text-amber-900"
                                     : shift === "N"
                                       ? "border border-violet-200 bg-violet-50 text-violet-700"
-                                      : shift === "C"
-                                        ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
-                                        : shift === "L"
-                                          ? "border border-slate-300 bg-slate-100 text-slate-600"
-                                          : "bg-transparent hover:bg-slate-100";
+                                      : shift === "N8"
+                                        ? "border border-indigo-300 bg-indigo-100 text-indigo-800"
+                                        : shift === "C"
+                                          ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
+                                          : shift === "L"
+                                            ? "border border-slate-300 bg-slate-100 text-slate-600"
+                                            : "bg-transparent hover:bg-slate-100";
 
                               return (
                                 <td
@@ -1529,12 +1554,13 @@ export function ShiftManagerClient() {
                                     type="button"
                                     draggable={
                                       shift === "Z" ||
+                                      shift === "N" ||
                                       shift === "T1" ||
                                       shift === "T2" ||
-                                      shift === "N"
+                                      shift === "N8"
                                     }
                                     onDragStart={() => setDragKey(k)}
-                                    onClick={() => handleCycle(member, i)}
+                                    onClick={() => handleCellClick(member, i)}
                                     className={`h-8 w-8 rounded-lg text-[11px] font-extrabold transition ${shiftStyle}`}
                                   >
                                     {shift || ""}
