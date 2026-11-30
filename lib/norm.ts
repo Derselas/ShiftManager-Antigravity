@@ -39,7 +39,11 @@ export function computePersonNorm(
   const targetShifts = Math.round((effectiveWorkingDays * 8) / shiftHours);
   const targetHours = targetShifts * shiftHours;
 
-  const noNightsForPerson = !rules.hasNights || pref?.preferredShift === "Z";
+  const noNightsForPerson =
+    !rules.hasNights ||
+    pref?.preferredShift === "Z" ||
+    pref?.preferredShift === "T1" ||
+    pref?.preferredShift === "T2";
   const targetNights = noNightsForPerson
     ? 0
     : workingLeaveDays === 0

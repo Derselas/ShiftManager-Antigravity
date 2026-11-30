@@ -5,6 +5,7 @@ import { CATEGORY_THEMES, COLOR_OPTIONS } from "@/lib/category-theme";
 import {
   RULES_12H_FULL,
   RULES_8H_DAY_ONLY,
+  RULES_8H_THREE_SHIFTS,
   type CategoryColor,
   type Rules,
   type StaffCategory,
@@ -18,18 +19,30 @@ interface CategoryModalProps {
   onClose: () => void;
 }
 
-type PresetId = "12h-full" | "12h-day" | "8h-day";
+type PresetId = "12h-full" | "8h-three" | "8h-day" | "12h-day";
 
 const PRESETS: { id: PresetId; title: string; desc: string; rules: Rules }[] = [
   {
     id: "12h-full",
-    title: "Ture 12h (Zi + Noapte)",
+    title: "Ture 12h (Zi Z + Noapte N)",
     desc: "07–19 / 19–07, repaus 2 zile după noapte, fără 2 zile consecutive",
     rules: { ...RULES_12H_FULL },
   },
   {
+    id: "8h-three",
+    title: "Ture 8h în 3 schimburi (T1 + T2 + N)",
+    desc: "Dimineață 07–15 (T1), După-masă 15–23 (T2), Noapte 23–07 (N)",
+    rules: { ...RULES_8H_THREE_SHIFTS },
+  },
+  {
+    id: "8h-day",
+    title: "Program 8h (doar Dimineață T1)",
+    desc: "07–15 fără nopți, zile consecutive permise",
+    rules: { ...RULES_8H_DAY_ONLY },
+  },
+  {
     id: "12h-day",
-    title: "Ture 12h (doar Zi)",
+    title: "Ture 12h (doar Zi Z)",
     desc: "07–19 fără nopți, fără 2 zile consecutive",
     rules: {
       ...RULES_12H_FULL,
@@ -39,12 +52,6 @@ const PRESETS: { id: PresetId; title: string; desc: string; rules: Rules }[] = [
       monthlyNights: 0,
       weeklyNights: 0,
     },
-  },
-  {
-    id: "8h-day",
-    title: "Program 8h (doar Zi, L–V)",
-    desc: "07–15 fără nopți, zile consecutive permise",
-    rules: { ...RULES_8H_DAY_ONLY },
   },
 ];
 
@@ -60,7 +67,9 @@ export function CategoryModal({
   const [preset, setPreset] = useState<PresetId>(
     initial
       ? initial.rules.shiftHours === 8
-        ? "8h-day"
+        ? initial.rules.hasNights || initial.rules.weekdayAfternoonMax > 0
+          ? "8h-three"
+          : "8h-day"
         : initial.rules.hasNights
           ? "12h-full"
           : "12h-day"
@@ -118,7 +127,7 @@ export function CategoryModal({
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="ex. Asistenți medicali, Brancardieri, Registratori"
+              placeholder="ex. Asistenți medicali, Brancardieri, Îngrijitoare"
               className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
             />
           </div>
@@ -151,13 +160,13 @@ export function CategoryModal({
           {!initial && (
             <div>
               <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Șablon inițial de program (editabil ulterior din „Reguli”)
+                Tip program inițial (editabil ulterior din „Reguli”)
               </label>
               <div className="space-y-2">
                 {PRESETS.map((p) => (
                   <label
                     key={p.id}
-                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 transition ${
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition ${
                       preset === p.id
                         ? "border-blue-500 bg-blue-50/50"
                         : "border-slate-200 hover:bg-slate-50"

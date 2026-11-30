@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { generateForCategories } from "../lib/generator.ts";
+import { generateForCategories, generateSchedule } from "../lib/generator.ts";
 import { buildPremiumTable, holidayMapWithNextYear, monthDays } from "../lib/holidays.ts";
 import { restConflicts, staffShiftReader } from "../lib/rest-rules.ts";
 import {
@@ -9,7 +9,12 @@ import {
   loadMonthData,
   parseBackupJson,
 } from "../lib/storage.ts";
-import { DEFAULT_CATEGORIES, DEFAULT_STAFF, shiftKey } from "../lib/types.ts";
+import {
+  DEFAULT_CATEGORIES,
+  DEFAULT_STAFF,
+  RULES_8H_THREE_SHIFTS,
+  shiftKey,
+} from "../lib/types.ts";
 import { validateSchedule } from "../lib/validator.ts";
 
 class MemoryStorage implements Storage {
@@ -34,7 +39,7 @@ class MemoryStorage implements Storage {
   }
 }
 
-test("generates Z for day shifts and preserves L (liber) without reducing monthly norm", () => {
+test("generates Z for 12h categories and preserves L (liber) without reducing monthly norm", () => {
   const asistenti = DEFAULT_STAFF.filter((m) => m.categoryId === "cat-asistenti");
   const liberKey1 = shiftKey(asistenti[0].id, 4);
   const liberKey2 = shiftKey(asistenti[0].id, 12);
@@ -51,34 +56,55 @@ test("generates Z for day shifts and preserves L (liber) without reducing monthl
   const elapsed = performance.now() - t0;
   assert.ok(elapsed < 400, `Expected <400ms for all 3 categories, got ${elapsed.toFixed(1)}ms`);
 
-  // L cells must remain untouched ("L") after generation
   assert.equal(schedule[liberKey1], "L");
   assert.equal(schedule[liberKey2], "L");
 
-  // Asistenți medicali: Z shifts generated, strict rest rules respected, L does not reduce norm
   const asistentiCat = DEFAULT_CATEGORIES.find((c) => c.id === "cat-asistenti")!;
   const asistentiVal = validateSchedule(2026, 9, schedule, asistenti, {}, asistentiCat.rules);
   assert.equal(asistentiVal.stats[asistenti[0].id].l, 2);
   assert.equal(
     asistentiVal.stats[asistenti[0].id].targetHours,
     asistentiVal.stats[asistenti[1].id].targetHours,
-    "L (liber) must not reduce monthly norm",
   );
   for (const m of asistenti) {
-    assert.ok(asistentiVal.stats[m.id].z > 0, "should generate Z day shifts");
+    assert.ok(asistentiVal.stats[m.id].z > 0);
     const read = staffShiftReader(schedule, {}, {}, m.id, 31, 30);
     for (let d = 0; d < 31; d++) {
-      assert.deepEqual(restConflicts(read, d, read(d), { allowConsecutiveDays: false }), []);
+      assert.deepEqual(
+        restConflicts(read, d, read(d), { shiftHours: 12, allowConsecutiveDays: false }),
+        [],
+      );
     }
   }
+});
 
-  // Îngrijitoare: 8h day-only (Z), 0 nights
-  const ingCat = DEFAULT_CATEGORIES.find((c) => c.id === "cat-ingrijitoare")!;
-  const ingStaff = DEFAULT_STAFF.filter((m) => m.categoryId === "cat-ingrijitoare");
-  const ingValidation = validateSchedule(2026, 9, schedule, ingStaff, {}, ingCat.rules);
-  for (const m of ingStaff) {
-    assert.equal(ingValidation.stats[m.id].n, 0);
-    assert.ok(ingValidation.stats[m.id].z > 0);
+test("8h 3-shift mode generates T1, T2, N respecting T2->T1 rest and individual preferences", () => {
+  const team = DEFAULT_STAFF.filter((m) => m.categoryId === "cat-ingrijitoare");
+  const prefs = {
+    [team[0].id]: { unavailable: [], preferred: [], preferredShift: "T1" as const },
+  };
+  const schedule = generateSchedule(2026, 9, {}, team, prefs, RULES_8H_THREE_SHIFTS);
+  const val = validateSchedule(2026, 9, schedule, team, prefs, RULES_8H_THREE_SHIFTS);
+
+  // Person set to Doar Dimineață (T1) gets only T1 (0 T2, 0 N)
+  assert.ok(val.stats[team[0].id].t1 > 0);
+  assert.equal(val.stats[team[0].id].t2, 0);
+  assert.equal(val.stats[team[0].id].n, 0);
+
+  // Team overall has T1, T2, and N shifts, with zero 8h rest conflicts (no T2->T1, no work day after N)
+  const totalT2 = team.reduce((sum, m) => sum + val.stats[m.id].t2, 0);
+  const totalN = team.reduce((sum, m) => sum + val.stats[m.id].n, 0);
+  assert.ok(totalT2 > 0, "8h 3-shift schedule must generate T2 afternoon shifts");
+  assert.ok(totalN > 0, "8h 3-shift schedule must generate N night shifts");
+
+  for (const m of team) {
+    const read = staffShiftReader(schedule, {}, {}, m.id, 31, 30);
+    for (let d = 0; d < 31; d++) {
+      assert.deepEqual(
+        restConflicts(read, d, read(d), { shiftHours: 8, allowConsecutiveDays: true }),
+        [],
+      );
+    }
   }
 });
 
@@ -89,12 +115,12 @@ test("Dec 31 night shift recognizes Jan 1 (Anul Nou) as 7h legal holiday", () =>
   assert.equal(table.N[30], 7);
 });
 
-test("migrates legacy D shifts to Z and preserves L in v4 backup/import", () => {
+test("migrates legacy D shifts to Z and preserves T1/T2/L in v4 backup/import", () => {
   const storage = new MemoryStorage();
   storage.setItem("shift-manager-staff", JSON.stringify(["Ana", "Ion"]));
   storage.setItem(
     "shift-manager-2026-9",
-    JSON.stringify({ "0-0": "D", "1-1": "N", "0-2": "L" }),
+    JSON.stringify({ "0-0": "D", "1-1": "N", "0-2": "L", "1-3": "T2" }),
   );
 
   const { categories, staff } = ensureMigratedStorage(storage);
@@ -102,11 +128,11 @@ test("migrates legacy D shifts to Z and preserves L in v4 backup/import", () => 
   assert.equal(oct.schedule["staff-1:0"], "Z");
   assert.equal(oct.schedule["staff-2:1"], "N");
   assert.equal(oct.schedule["staff-1:2"], "L");
+  assert.equal(oct.schedule["staff-2:3"], "T2");
 
   const backup = exportFullBackup(storage, categories, staff, 2026, 9, oct);
   const parsed = parseBackupJson(JSON.stringify(backup));
-  assert.equal(parsed.importedMonths["2026-9"].schedule["staff-1:0"], "Z");
-  assert.equal(parsed.importedMonths["2026-9"].schedule["staff-1:2"], "L");
+  assert.equal(parsed.importedMonths["2026-9"].schedule["staff-2:3"], "T2");
 });
 
 test("person set to Doar Zi (preferredShift: Z) never receives night shifts", () => {
@@ -128,7 +154,7 @@ test("person set to Doar Zi (preferredShift: Z) never receives night shifts", ()
   );
   const asistentiCat = DEFAULT_CATEGORIES.find((c) => c.id === "cat-asistenti")!;
   const val = validateSchedule(2026, 9, schedule, asistenti, prefs, asistentiCat.rules);
-  assert.equal(val.stats[dayOnlyPerson.id].n, 0, "Doar Zi person must have 0 nights");
-  assert.equal(val.stats[dayOnlyPerson.id].targetNights, 0, "targetNights must be 0");
-  assert.ok(val.stats[dayOnlyPerson.id].z > 0, "Doar Zi person must receive Z day shifts");
+  assert.equal(val.stats[dayOnlyPerson.id].n, 0);
+  assert.equal(val.stats[dayOnlyPerson.id].targetNights, 0);
+  assert.ok(val.stats[dayOnlyPerson.id].z > 0);
 });

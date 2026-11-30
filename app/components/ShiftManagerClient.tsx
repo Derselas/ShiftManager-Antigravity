@@ -54,15 +54,19 @@ interface DialogState {
   onConfirm?: () => void;
 }
 
-const NUMERIC_RULE_FIELDS: [string, keyof Rules, boolean][] = [
-  ["Zi lucrătoare minim", "weekdayDayMin", false],
-  ["Zi lucrătoare maxim", "weekdayDayMax", false],
-  ["Weekend minim", "weekendDayMin", false],
-  ["Weekend maxim", "weekendDayMax", false],
-  ["Noapte minim", "nightMin", true],
-  ["Noapte maxim", "nightMax", true],
-  ["Nopți / lună", "monthlyNights", true],
-  ["Nopți / săptămână", "weeklyNights", true],
+const NUMERIC_RULE_FIELDS: [string, keyof Rules, "day" | "afternoon" | "night"][] = [
+  ["Zi / Dimineață lucrătoare min", "weekdayDayMin", "day"],
+  ["Zi / Dimineață lucrătoare max", "weekdayDayMax", "day"],
+  ["Zi / Dimineață weekend min", "weekendDayMin", "day"],
+  ["Zi / Dimineață weekend max", "weekendDayMax", "day"],
+  ["După-masă (T2) lucrătoare min", "weekdayAfternoonMin", "afternoon"],
+  ["După-masă (T2) lucrătoare max", "weekdayAfternoonMax", "afternoon"],
+  ["După-masă (T2) weekend min", "weekendAfternoonMin", "afternoon"],
+  ["După-masă (T2) weekend max", "weekendAfternoonMax", "afternoon"],
+  ["Noapte minim", "nightMin", "night"],
+  ["Noapte maxim", "nightMax", "night"],
+  ["Nopți / lună", "monthlyNights", "night"],
+  ["Nopți / săptămână", "weeklyNights", "night"],
 ];
 
 function downloadFile(name: string, text: string, type: string) {
@@ -347,15 +351,32 @@ export function ShiftManagerClient() {
 
   const handleCycle = (member: StaffMember, dayIndex: number) => {
     const cat = staffCategoryMap.get(member.categoryId);
+    const is8h = cat?.rules.shiftHours === 8;
     const hasNights = cat?.rules.hasNights ?? true;
+    const hasAfternoon =
+      is8h &&
+      ((cat?.rules.weekdayAfternoonMax ?? 0) > 0 || (cat?.rules.weekendAfternoonMax ?? 0) > 0);
+
+    const sequence: ("Z" | "T1" | "T2" | "N" | "C" | "L")[] = is8h
+      ? [
+          "T1",
+          ...(hasAfternoon ? (["T2"] as const) : []),
+          ...(hasNights ? (["N"] as const) : []),
+          "C",
+          "L",
+        ]
+      : ["Z", ...(hasNights ? (["N"] as const) : []), "C", "L"];
+
     const next = { ...schedule };
     const k = shiftKey(member.id, dayIndex);
-    const v = next[k];
-    if (!v) next[k] = "Z";
-    else if (v === "Z") next[k] = hasNights ? "N" : "C";
-    else if (v === "N") next[k] = "C";
-    else if (v === "C") next[k] = "L";
-    else delete next[k];
+    const current = next[k];
+    if (!current) {
+      next[k] = sequence[0];
+    } else {
+      const idx = sequence.indexOf(current);
+      if (idx === -1 || idx === sequence.length - 1) delete next[k];
+      else next[k] = sequence[idx + 1];
+    }
     commit(next);
   };
 
@@ -949,12 +970,29 @@ export function ShiftManagerClient() {
                           preferredShift: e.target.value as Preference["preferredShift"],
                         })
                       }
-                      disabled={!cat?.rules.hasNights}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 disabled:opacity-50"
+                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800"
                     >
-                      <option value="any">Oricare (Z + N)</option>
-                      <option value="Z">Doar Zi (fără nopți)</option>
-                      {cat?.rules.hasNights && <option value="N">Preferă Noapte (N)</option>}
+                      {cat?.rules.shiftHours === 8 ? (
+                        <>
+                          <option value="any">
+                            Oricare (T1{cat.rules.weekdayAfternoonMax > 0 ? "+T2" : ""}
+                            {cat.rules.hasNights ? "+N" : ""})
+                          </option>
+                          <option value="T1">Doar Dimineață (T1)</option>
+                          {(cat.rules.weekdayAfternoonMax > 0 ||
+                            cat.rules.weekendAfternoonMax > 0) && (
+                            <option value="T2">Doar După-masă (T2)</option>
+                          )}
+                          <option value="Z">Doar Zi (fără nopți)</option>
+                          {cat.rules.hasNights && <option value="N">Preferă Noapte (N)</option>}
+                        </>
+                      ) : (
+                        <>
+                          <option value="any">Oricare (Z + N)</option>
+                          <option value="Z">Doar Zi (fără nopți)</option>
+                          {cat?.rules.hasNights && <option value="N">Preferă Noapte (N)</option>}
+                        </>
+                      )}
                     </select>
                     <button
                       type="button"
@@ -1038,19 +1076,39 @@ export function ShiftManagerClient() {
             {/* Schedule Mode Toggles */}
             <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
-                <span className="font-semibold text-slate-700">Durată tură de zi</span>
+                <span className="font-semibold text-slate-700">Tip program (ore / tură)</span>
                 <select
                   value={rulesTargetCategory.rules.shiftHours}
-                  onChange={(e) =>
-                    handleUpdateCategoryRules(rulesTargetCategory.id, {
-                      ...rulesTargetCategory.rules,
-                      shiftHours: Number(e.target.value) === 8 ? 8 : 12,
-                    })
-                  }
+                  onChange={(e) => {
+                    const to8h = Number(e.target.value) === 8;
+                    const r = rulesTargetCategory.rules;
+                    handleUpdateCategoryRules(
+                      rulesTargetCategory.id,
+                      to8h
+                        ? {
+                            ...r,
+                            shiftHours: 8,
+                            allowConsecutiveDays: true,
+                            weekdayAfternoonMin: Math.max(1, r.weekdayAfternoonMin),
+                            weekdayAfternoonMax: Math.max(2, r.weekdayAfternoonMax),
+                            weekendAfternoonMin: Math.max(1, r.weekendAfternoonMin),
+                            weekendAfternoonMax: Math.max(1, r.weekendAfternoonMax),
+                          }
+                        : {
+                            ...r,
+                            shiftHours: 12,
+                            allowConsecutiveDays: false,
+                            weekdayAfternoonMin: 0,
+                            weekdayAfternoonMax: 0,
+                            weekendAfternoonMin: 0,
+                            weekendAfternoonMax: 0,
+                          },
+                    );
+                  }}
                   className="rounded-md border border-slate-200 bg-white px-2 py-1 font-bold text-slate-900"
                 >
-                  <option value={12}>12 ore (07–19)</option>
-                  <option value={8}>8 ore (07–15)</option>
+                  <option value={12}>12 ore (Z / N)</option>
+                  <option value={8}>8 ore (T1 / T2 / N)</option>
                 </select>
               </div>
 
@@ -1095,8 +1153,11 @@ export function ShiftManagerClient() {
 
             {/* Numeric Rules Grid */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {NUMERIC_RULE_FIELDS.map(([label, key, isNightField]) => {
-                const disabled = isNightField && !rulesTargetCategory.rules.hasNights;
+              {NUMERIC_RULE_FIELDS.filter(
+                ([, , group]) =>
+                  group !== "afternoon" || rulesTargetCategory.rules.shiftHours === 8,
+              ).map(([label, key, group]) => {
+                const disabled = group === "night" && !rulesTargetCategory.rules.hasNights;
                 return (
                   <label
                     key={key}
@@ -1171,8 +1232,10 @@ export function ShiftManagerClient() {
                       {s.total}h <span className="text-xs font-normal text-slate-400">/ {s.targetHours}h</span>
                     </div>
                     <div className="mt-1 text-[11px] text-slate-500">
-                      {s.z} zile ({cat?.rules.shiftHours ?? 12}h) ·{" "}
-                      {cat?.rules.hasNights ? `${s.n}/${s.targetNights} nopți · ` : ""}
+                      {cat?.rules.shiftHours === 8
+                        ? `${s.t1} dim. (T1) · ${s.t2} d.m. (T2)`
+                        : `${s.z} zile (12h)`}{" "}
+                      · {cat?.rules.hasNights ? `${s.n}/${s.targetNights} nopți · ` : ""}
                       {s.c} concedii{s.l > 0 ? ` · ${s.l} libere` : ""} · ★ {s.premium}h
                     </div>
                   </div>
@@ -1276,8 +1339,13 @@ export function ShiftManagerClient() {
                   activeTheme ? activeTheme.dot : "bg-blue-500"
                 }`}
               />{" "}
-              Zi (Z)
+              Zi (Z / T1)
             </span>
+            {visibleCategories.some((c) => c.rules.shiftHours === 8) && (
+              <span className="flex items-center gap-1.5">
+                <i className="inline-block h-2.5 w-2.5 rounded-sm bg-amber-400" /> După-masă (T2)
+              </span>
+            )}
             <span className="flex items-center gap-1.5">
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-500" /> Noapte (N)
             </span>
@@ -1291,7 +1359,13 @@ export function ShiftManagerClient() {
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-rose-500" /> Problemă
             </span>
             <span className="ml-auto text-slate-400">
-              Click: Z → {activeCategory && !activeCategory.rules.hasNights ? "C → L → gol" : "N → C → L → gol"} · trage pentru mutare
+              Click:{" "}
+              {activeCategory?.rules.shiftHours === 8
+                ? `T1 → ${activeCategory.rules.weekdayAfternoonMax > 0 ? "T2 → " : ""}${
+                    activeCategory.rules.hasNights ? "N → " : ""
+                  }C → L → gol`
+                : `Z → ${activeCategory && !activeCategory.rules.hasNights ? "C → L → gol" : "N → C → L → gol"}`}{" "}
+              · trage pentru mutare
             </span>
           </div>
 
@@ -1418,6 +1492,8 @@ export function ShiftManagerClient() {
 
                               const tips = [
                                 problem,
+                                shift === "T1" ? "Dimineață 07:00–15:00 (8h)" : "",
+                                shift === "T2" ? "După-masă 15:00–23:00 (8h)" : "",
                                 shift === "L" ? "Liber (zi ocolită la generare)" : "",
                                 isUnavail ? "Zi indisponibilă" : "",
                                 isPref ? "Zi preferată" : "",
@@ -1425,15 +1501,17 @@ export function ShiftManagerClient() {
                               ].filter(Boolean);
 
                               const shiftStyle =
-                                shift === "Z"
+                                shift === "Z" || shift === "T1"
                                   ? catTheme.dayShift
-                                  : shift === "N"
-                                    ? "border border-violet-200 bg-violet-50 text-violet-700"
-                                    : shift === "C"
-                                      ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
-                                      : shift === "L"
-                                        ? "border border-slate-300 bg-slate-100 text-slate-600"
-                                        : "bg-transparent hover:bg-slate-100";
+                                  : shift === "T2"
+                                    ? "border border-amber-300 bg-amber-100/90 text-amber-900"
+                                    : shift === "N"
+                                      ? "border border-violet-200 bg-violet-50 text-violet-700"
+                                      : shift === "C"
+                                        ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
+                                        : shift === "L"
+                                          ? "border border-slate-300 bg-slate-100 text-slate-600"
+                                          : "bg-transparent hover:bg-slate-100";
 
                               return (
                                 <td
@@ -1449,10 +1527,15 @@ export function ShiftManagerClient() {
                                 >
                                   <button
                                     type="button"
-                                    draggable={shift === "Z" || shift === "N"}
+                                    draggable={
+                                      shift === "Z" ||
+                                      shift === "T1" ||
+                                      shift === "T2" ||
+                                      shift === "N"
+                                    }
                                     onDragStart={() => setDragKey(k)}
                                     onClick={() => handleCycle(member, i)}
-                                    className={`h-8 w-8 rounded-lg text-xs font-extrabold transition ${shiftStyle}`}
+                                    className={`h-8 w-8 rounded-lg text-[11px] font-extrabold transition ${shiftStyle}`}
                                   >
                                     {shift || ""}
                                   </button>
@@ -1498,46 +1581,77 @@ export function ShiftManagerClient() {
                       {catVal && (
                         <tr>
                           <th className="sticky left-0 z-10 border-b-2 border-r border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-[10px] font-bold text-slate-600">
-                            Acoperire {cat.name.split(" ")[0]} (☀{cat.rules.hasNights ? " / ☾" : ""})
+                            Acoperire {cat.name.split(" ")[0]} (☀
+                            {cat.rules.shiftHours === 8 &&
+                            (cat.rules.weekdayAfternoonMax > 0 ||
+                              cat.rules.weekendAfternoonMax > 0)
+                              ? " / ⛅"
+                              : ""}
+                            {cat.rules.hasNights ? " / ☾" : ""})
                           </th>
-                          {catVal.dayCoverage.map((cov) => (
-                            <td
-                              key={cov.dayIndex}
-                              title={`${cat.name} · Ziua ${cov.dayIndex + 1}: ${cov.d} zi (${cov.minD}–${cov.maxD})${
-                                cat.rules.hasNights
-                                  ? `, ${cov.n} noapte (${cov.minN}–${cov.maxN})`
-                                  : ""
-                              }`}
-                              className="border-b-2 border-r border-slate-200 bg-slate-50 px-0.5 py-1"
-                            >
-                              <span
-                                className={`block rounded text-[10px] font-bold ${
-                                  cov.dayOk
-                                    ? "bg-emerald-50 text-emerald-700"
-                                    : "bg-rose-100 text-rose-700"
+                          {catVal.dayCoverage.map((cov) => {
+                            const showT2 =
+                              cat.rules.shiftHours === 8 &&
+                              (cat.rules.weekdayAfternoonMax > 0 ||
+                                cat.rules.weekendAfternoonMax > 0);
+                            return (
+                              <td
+                                key={cov.dayIndex}
+                                title={`${cat.name} · Ziua ${cov.dayIndex + 1}: ${cov.d} ${
+                                  cat.rules.shiftHours === 8 ? "T1" : "Z"
+                                } (${cov.minD}–${cov.maxD})${
+                                  showT2 ? `, ${cov.t2} T2 (${cov.minT2}–${cov.maxT2})` : ""
+                                }${
+                                  cat.rules.hasNights
+                                    ? `, ${cov.n} N (${cov.minN}–${cov.maxN})`
+                                    : ""
                                 }`}
+                                className="border-b-2 border-r border-slate-200 bg-slate-50 px-0.5 py-1"
                               >
-                                ☀{cov.d}
-                              </span>
-                              {cat.rules.hasNights && (
                                 <span
-                                  className={`mt-0.5 block rounded text-[10px] font-bold ${
-                                    cov.nightOk
+                                  className={`block rounded text-[10px] font-bold ${
+                                    cov.dayOk
                                       ? "bg-emerald-50 text-emerald-700"
                                       : "bg-rose-100 text-rose-700"
                                   }`}
                                 >
-                                  ☾{cov.n}
+                                  ☀{cov.d}
                                 </span>
-                              )}
-                            </td>
-                          ))}
+                                {showT2 && (
+                                  <span
+                                    className={`mt-0.5 block rounded text-[10px] font-bold ${
+                                      cov.afternoonOk
+                                        ? "bg-emerald-50 text-emerald-700"
+                                        : "bg-rose-100 text-rose-700"
+                                    }`}
+                                  >
+                                    ⛅{cov.t2}
+                                  </span>
+                                )}
+                                {cat.rules.hasNights && (
+                                  <span
+                                    className={`mt-0.5 block rounded text-[10px] font-bold ${
+                                      cov.nightOk
+                                        ? "bg-emerald-50 text-emerald-700"
+                                        : "bg-rose-100 text-rose-700"
+                                    }`}
+                                  >
+                                    ☾{cov.n}
+                                  </span>
+                                )}
+                              </td>
+                            );
+                          })}
                           <td
                             colSpan={3}
                             className="border-b-2 border-slate-200 bg-slate-100 text-[11px] font-bold text-slate-600"
                           >
-                            {catVal.dayCoverage.filter((c) => c.dayOk && c.nightOk).length}/
-                            {catVal.dayCoverage.length} zile OK
+                            {
+                              catVal.dayCoverage.filter(
+                                (c) => c.dayOk && c.afternoonOk && c.nightOk,
+                              ).length
+                            }
+                            /{catVal.dayCoverage.length} zile OK
                           </td>
                         </tr>
                       )}
