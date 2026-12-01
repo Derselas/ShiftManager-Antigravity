@@ -16,15 +16,76 @@
   );
 }
 
+/* Elemente vizibile doar la tipărire (antet / subsol pentru spital). */
+.print-only {
+  display: none;
+}
+
+@page {
+  size: A4 landscape;
+  margin: 8mm;
+}
+
 @media print {
+  *,
+  *::before,
+  *::after {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
   .no-print {
     display: none !important;
+  }
+  .print-only {
+    display: block !important;
   }
   body {
     background: #ffffff !important;
   }
+  main {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+  main > section {
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+  }
   .print-table-wrap {
     max-height: none !important;
     overflow: visible !important;
+  }
+  /* Tabelul se scalează pe lățimea paginii (fără lățimea minimă de ecran). */
+  .print-table-wrap table {
+    min-width: 0 !important;
+    width: 100% !important;
+    font-size: 8px !important;
+  }
+  .print-table-wrap th,
+  .print-table-wrap td {
+    padding: 1px !important;
+  }
+  .print-table-wrap thead th:first-child,
+  .print-table-wrap tbody th:first-child {
+    min-width: 0 !important;
+    width: 105px !important;
+    font-size: 8px !important;
+    padding: 2px 4px !important;
+  }
+  .print-table-wrap td button {
+    width: 17px !important;
+    height: 14px !important;
+    font-size: 7px !important;
+    border-radius: 3px !important;
+  }
+  .print-table-wrap .sticky {
+    position: static !important;
+  }
+  .print-table-wrap tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .print-table-wrap thead {
+    display: table-header-group;
   }
 }
