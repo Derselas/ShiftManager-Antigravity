@@ -12,7 +12,9 @@ import {
   previousMonthPremium,
 } from "../lib/holidays.ts";
 import { buildShiftIcs, icsFileName } from "../lib/ics.ts";
+import { buildGroups } from "../lib/groups.ts";
 import { computePersonNorm } from "../lib/norm.ts";
+import { locationRulesFromPreset } from "../lib/presets.ts";
 import { holidayDayIndexes, monthOvertime } from "../lib/overtime.ts";
 import { restConflicts, shortNightRestDays, staffShiftReader } from "../lib/rest-rules.ts";
 import {
@@ -29,6 +31,7 @@ import {
   RULES_8H_THREE_SHIFTS,
   RULES_8H_TWO_SHIFTS,
   shiftKey,
+  type StaffCategory,
 } from "../lib/types.ts";
 import { validateSchedule } from "../lib/validator.ts";
 
@@ -208,7 +211,7 @@ test("person set to Doar Zi (preferredShift: Z) never receives night shifts", ()
   assert.ok(val.stats[dayOnlyPerson.id].z > 0);
 });
 
-test("mixed team supports T1, T2, T1+T2 (no nights), and 8h 3-shift (T1+T2+N8) alongside 12h staff", () => {
+test("mixed team supports T1, T2, T1+T2 (no nights), and 8h 3-shift (T1+T2+T3) alongside 12h staff", () => {
   const asistenti = DEFAULT_STAFF.filter((m) => m.categoryId === "cat-asistenti");
   const prefs = {
     [asistenti[0].id]: { unavailable: [], preferred: [], preferredShift: "T1" as const },
@@ -232,7 +235,7 @@ test("mixed team supports T1, T2, T1+T2 (no nights), and 8h 3-shift (T1+T2+N8) a
   assert.equal(val.stats[asistenti[0].id].n, 0);
   assert.ok(val.stats[asistenti[1].id].t1 > 0 && val.stats[asistenti[1].id].t2 > 0, "T1T2 person gets both T1 and T2");
   assert.equal(val.stats[asistenti[1].id].n, 0, "T1T2 person gets 0 nights");
-  assert.ok(val.stats[asistenti[2].id].n8 > 0, "8h 3-shift person gets N8 (22-07) shifts");
+  assert.ok(val.stats[asistenti[2].id].t3 > 0, "8h 3-shift person gets T3 (22-07) shifts");
 });
 
 test("short night rest exception: N, 1 free day, then shift is allowed only when enabled", () => {
@@ -440,7 +443,7 @@ const Z_ONLY_ROTATION = {
   strictRotation: true,
 };
 
-test("strict weekly rotation T1+T2+N8: one shift per week, T1 → T2 → N8, balanced groups", () => {
+test("strict weekly rotation T1+T2+T3: one shift per week, T1 → T2 → T3, balanced groups", () => {
   const staff = DEFAULT_STAFF.slice(0, 6);
   const rules = { ...RULES_8H_THREE_SHIFTS, strictRotation: true };
   const previous = generateSchedule(2026, 10, {}, staff, {}, rules);
@@ -452,14 +455,14 @@ test("strict weekly rotation T1+T2+N8: one shift per week, T1 → T2 → N8, bal
   for (const m of staff) {
     dates.forEach((d, i) => {
       const s = schedule[shiftKey(m.id, i)];
-      if (!["T1", "T2", "N8"].includes(s)) return;
+      if (!["T1", "T2", "T3"].includes(s)) return;
       const key = `${m.id}:${weekKey(d)}`;
       assert.ok(!weekShift.has(key) || weekShift.get(key) === s, `tură unică pe săptămână (${key})`);
       weekShift.set(key, s);
     });
   }
-  // săptămâna următoare urmează ciclul T1 → T2 → N8 → T1
-  const order = { T1: "T2", T2: "N8", N8: "T1" } as Record<string, string>;
+  // săptămâna următoare urmează ciclul T1 → T2 → T3 → T1
+  const order = { T1: "T2", T2: "T3", T3: "T1" } as Record<string, string>;
   for (const m of staff) {
     const weeks = [...new Set(dates.map((d) => weekKey(d)))];
     for (let w = 0; w + 1 < weeks.length; w++) {
@@ -470,9 +473,9 @@ test("strict weekly rotation T1+T2+N8: one shift per week, T1 → T2 → N8, bal
   }
   // grupe echilibrate: într-o zi lucrătoare, 2 pe fiecare tură
   const wed = dates.findIndex((d) => d.getDay() === 3 && !holidayMapWithNextYear(2026)[iso(2026, 11, d.getDate())]);
-  const counts = { T1: 0, T2: 0, N8: 0 } as Record<string, number>;
+  const counts = { T1: 0, T2: 0, T3: 0 } as Record<string, number>;
   for (const m of staff) counts[schedule[shiftKey(m.id, wed)]]++;
-  assert.deepEqual(counts, { T1: 2, T2: 2, N8: 2 });
+  assert.deepEqual(counts, { T1: 2, T2: 2, T3: 2 });
 
   const validation = validateSchedule(2026, 11, schedule, staff, {}, rules, previous);
   assert.deepEqual(validation.warnings, [], "fără avertismente (nopți consecutive permise, fără conflicte de repaus)");
@@ -517,4 +520,189 @@ test("strict Z Z off off rotation: 2 on, 2 off, 2 people per day, continuous acr
   }
   const validation = validateSchedule(2026, 11, dec, staff, {}, Z_ONLY_ROTATION, nov);
   assert.deepEqual(validation.warnings, []);
+});
+
+test("legacy N8 (8h night) is migrated to T3 in stored months, backups and preferences", () => {
+  const storage = new MemoryStorage();
+  storage.setItem("shift-manager-staff", JSON.stringify(["Ana", "Ion"]));
+  storage.setItem(
+    "shift-manager-2026-9",
+    JSON.stringify({ "0-0": "N8", "1-1": "T3", "0-2": "Z" }),
+  );
+  storage.setItem(
+    "shift-manager-prefs-2026-9",
+    JSON.stringify({ "0": { unavailable: [], preferred: [], preferredShift: "N8" } }),
+  );
+  const { categories, staff } = ensureMigratedStorage(storage);
+  const oct = loadMonthData(storage, 2026, 9, staff);
+  assert.equal(oct.schedule["staff-1:0"], "T3");
+  assert.equal(oct.schedule["staff-2:1"], "T3");
+  assert.equal(oct.prefs["staff-1"]?.preferredShift, "8h");
+
+  const backup = JSON.parse(JSON.stringify(exportFullBackup(storage, categories, staff, 2026, 9, oct)));
+  backup.months["2026-9"].schedule["staff-1:5"] = "N8";
+  const parsed = parseBackupJson(JSON.stringify(backup));
+  assert.equal(parsed.importedMonths["2026-9"].schedule["staff-1:5"], "T3");
+});
+
+function patternPrefs(map: Record<string, "Z" | "T1" | "T2" | "T1T2" | "8h">) {
+  return Object.fromEntries(
+    Object.entries(map).map(([id, preferredShift]) => [
+      id,
+      { unavailable: [], preferred: [], preferredShift },
+    ]),
+  );
+}
+
+test("personal formats: Z Z liber liber and T1+T2 rotation apply per person in a normal category", () => {
+  const staff = DEFAULT_STAFF.filter((s) => s.categoryId === "cat-asistenti");
+  const rules = DEFAULT_CATEGORIES[0].rules; // 12h Z + N, fără rotație strictă
+  const zz = staff[0].id;
+  const rot = staff[1].id;
+  const prefs = patternPrefs({ [zz]: "Z", [rot]: "T1T2" });
+  const previous = generateSchedule(2026, 10, {}, staff, prefs, rules);
+  const schedule = generateSchedule(2026, 11, {}, staff, prefs, rules, previous);
+  const days = monthDays(2026, 11);
+
+  const zzLine = [
+    ...monthDays(2026, 10).map((_, i) => (previous[shiftKey(zz, i)] === "Z" ? "Z" : ".")),
+    ...days.map((_, i) => (schedule[shiftKey(zz, i)] === "Z" ? "Z" : ".")),
+  ].join("");
+  assert.ok(!zzLine.includes("ZZZ") && !zzLine.includes("...") && !zzLine.includes("Z.Z"), zzLine);
+  assert.ok(Object.keys(schedule).filter((k) => k.startsWith(`${zz}:`)).every((k) => schedule[k] === "Z"));
+
+  // T1+T2: tură unică pe săptămână, alternând T1 ↔ T2, doar luni–vineri
+  const weekly = new Map<string, string>();
+  days.forEach((d, i) => {
+    const s = schedule[shiftKey(rot, i)];
+    if (!s) return;
+    assert.ok(s === "T1" || s === "T2");
+    assert.ok(d.getDay() >= 1 && d.getDay() <= 5);
+    const key = weekKey(d);
+    assert.ok(!weekly.has(key) || weekly.get(key) === s);
+    weekly.set(key, s);
+  });
+  const seq = [...weekly.values()];
+  for (let i = 0; i + 1 < seq.length; i++) assert.notEqual(seq[i], seq[i + 1]);
+
+  // colegii fără model sunt generați ca înainte, iar modelele fixe nu produc avertismente
+  const validation = validateSchedule(2026, 11, schedule, staff, prefs, rules, previous);
+  assert.ok(!validation.warnings.some((w) => w.includes(staff[0].name) || w.includes(staff[1].name)));
+  assert.ok(Object.keys(schedule).some((k) => k.startsWith(`${staff[2].id}:`)));
+});
+
+test("personal format overrides category rotation: Z Z liber liber person inside a T1+T2+T3 category", () => {
+  const staff = DEFAULT_STAFF.slice(0, 6);
+  const rules = { ...RULES_8H_THREE_SHIFTS, strictRotation: true };
+  const prefs = patternPrefs({ [staff[0].id]: "Z", [staff[1].id]: "T1" });
+  const schedule = generateSchedule(2026, 11, {}, staff, prefs, rules);
+  const days = monthDays(2026, 11);
+  const shifts0 = days.map((_, i) => schedule[shiftKey(staff[0].id, i)] ?? ".").join("");
+  assert.ok(/^[Z.]+$/.test(shifts0) && !shifts0.includes("ZZZ") && !shifts0.includes("..."));
+  const holidays = holidayMapWithNextYear(2026);
+  days.forEach((d, i) => {
+    const s = schedule[shiftKey(staff[1].id, i)];
+    const workday = d.getDay() > 0 && d.getDay() < 6 && !holidays[iso(2026, 11, d.getDate())];
+    if (workday) assert.equal(s, "T1", `ziua ${i + 1} doar T1`);
+  });
+  const validation = validateSchedule(2026, 11, schedule, staff, prefs, rules);
+  assert.deepEqual(validation.warnings, []);
+});
+
+function twoPointCategory(): StaffCategory {
+  return {
+    id: "cat-asistenti",
+    name: "Asistenți medicali",
+    color: "blue",
+    rules: locationRulesFromPreset("12h-day"),
+    locations: [
+      { id: "A", name: "Punct A", rules: locationRulesFromPreset("12h-day") },
+      { id: "B", name: "Punct B", rules: locationRulesFromPreset("12h-full") },
+    ],
+  };
+}
+
+test("work points: coverage defaults (min 1 day, min 1 night where nights exist)", () => {
+  const a = locationRulesFromPreset("12h-day");
+  assert.equal(a.weekdayDayMin, 1);
+  assert.equal(a.weekendDayMin, 1);
+  assert.equal(a.hasNights, false);
+  assert.equal(a.nightMin, 0);
+  const b = locationRulesFromPreset("12h-full");
+  assert.equal(b.weekdayDayMin, 1);
+  assert.equal(b.nightMin, 1);
+  assert.ok(b.nightMax >= 1);
+});
+
+test("work points: groups follow the month's assignment; no point chosen → first point", () => {
+  const cat = twoPointCategory();
+  const staff = DEFAULT_STAFF.filter((s) => s.categoryId === "cat-asistenti");
+  const prefs: Record<string, { unavailable: number[]; preferred: number[]; preferredShift: "any"; locationId?: string }> = {};
+  staff.forEach((m, i) => {
+    prefs[m.id] = {
+      unavailable: [],
+      preferred: [],
+      preferredShift: "any",
+      locationId: i < 3 ? "A" : i < 7 ? "B" : undefined,
+    };
+  });
+  const groups = buildGroups([cat], staff, prefs);
+  assert.deepEqual(groups.map((g) => g.label), ["Asistenți medicali · Punct A", "Asistenți medicali · Punct B"]);
+  assert.equal(groups[0].staff.length, 4, "3 alocate + 1 fără alegere (implicit primul punct)");
+  assert.equal(groups[1].staff.length, 4);
+});
+
+test("work points: Punct A (only Z) follows Z Z liber liber, Punct B (Z + N) covers day and night", () => {
+  const cat = twoPointCategory();
+  const staff = DEFAULT_STAFF.filter((s) => s.categoryId === "cat-asistenti");
+  const prefs: Record<string, { unavailable: number[]; preferred: number[]; preferredShift: "any"; locationId?: string }> = {};
+  staff.forEach((m, i) => {
+    prefs[m.id] = { unavailable: [], preferred: [], preferredShift: "any", locationId: i < 3 ? "A" : "B" };
+  });
+  const schedule = generateForCategories(2026, 11, {}, [cat], staff, prefs);
+  const [groupA, groupB] = buildGroups([cat], staff, prefs);
+  const days = monthDays(2026, 11);
+
+  for (const m of groupA.staff) {
+    const line = days.map((_, i) => (schedule[shiftKey(m.id, i)] === "Z" ? "Z" : ".")).join("");
+    assert.ok(!Object.values(Object.fromEntries(days.map((_, i) => [i, schedule[shiftKey(m.id, i)]]))).includes("N"));
+    assert.ok(!line.includes("ZZZ") && !line.includes("..."), line);
+  }
+  const valA = validateSchedule(2026, 11, schedule, groupA.staff, prefs, groupA.rules);
+  assert.deepEqual(valA.warnings, []);
+
+  const valB = validateSchedule(2026, 11, schedule, groupB.staff, prefs, groupB.rules);
+  assert.ok(!valB.warnings.some((w) => w.includes("după noapte")), "fără conflicte de repaus");
+  // fiecare zi: minim 1 de zi (punct B) — acoperirea de noapte se judecă la echipe de 5+ persoane
+  assert.ok(valB.dayCoverage.every((c) => c.d >= 1));
+});
+
+test("work points scenario: Punct A with 2 people (Z Z liber liber) and Punct B with 8 people (Z + N)", () => {
+  const cat = twoPointCategory();
+  const staff = DEFAULT_STAFF.slice(0, 10).map((m) => ({ ...m, categoryId: cat.id }));
+  const prefs: Record<string, { unavailable: number[]; preferred: number[]; preferredShift: "any"; locationId: string }> = {};
+  staff.forEach((m, i) => {
+    prefs[m.id] = { unavailable: [], preferred: [], preferredShift: "any", locationId: i < 2 ? "A" : "B" };
+  });
+  const [groupA, groupB] = buildGroups([cat], staff, prefs);
+  assert.equal(groupA.staff.length, 2);
+  assert.equal(groupB.staff.length, 8);
+
+  let previous = {};
+  let coverageGaps = 0;
+  for (let month = 0; month < 12; month++) {
+    const schedule = generateForCategories(2026, month, {}, [cat], staff, prefs, previous);
+    const valA = validateSchedule(2026, month, schedule, groupA.staff, prefs, groupA.rules, previous);
+    const valB = validateSchedule(2026, month, schedule, groupB.staff, prefs, groupB.rules, previous);
+    assert.deepEqual(valA.warnings, [], `Punct A, luna ${month + 1}`);
+    // Punct A: exact o persoană pe Z în fiecare zi
+    monthDays(2026, month).forEach((_, i) => {
+      const z = groupA.staff.filter((m) => schedule[shiftKey(m.id, i)] === "Z").length;
+      assert.equal(z, 1, `Punct A, luna ${month + 1}, ziua ${i + 1}`);
+    });
+    assert.ok(!valB.warnings.some((w) => w.includes("după noapte")), "fără conflicte de repaus în B");
+    coverageGaps += valB.dayCoverage.filter((c) => c.d < 1 || c.n < 1).length;
+    previous = schedule;
+  }
+  assert.equal(coverageGaps, 0, "Punct B: minim 1 de zi și 1 noapte în fiecare zi, în toate lunile");
 });

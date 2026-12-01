@@ -9,10 +9,13 @@ import {
   previousMonthPremium,
   weekKey,
 } from "./holidays.ts";
-import { computePersonNorm, countMonthWorkingDays } from "./norm.ts";
+import { computePersonNorm, countMonthWorkingDays, withNightCapacity } from "./norm.ts";
 import { HOLIDAY_Z_HOURS, holidayDayIndexes } from "./overtime.ts";
 import { rotationMode } from "./rotation.ts";
 import { generateRotationSchedule } from "./rotation-generator.ts";
+import { buildGroups } from "./groups.ts";
+import { validateSchedule } from "./validator.ts";
+import { personPatterns, placePatterns } from "./rotation-generator.ts";
 import {
   isWorkShift,
   restConflicts,
@@ -28,9 +31,9 @@ import {
   type StaffMember,
 } from "./types.ts";
 
-type WorkShift = "Z" | "N" | "T1" | "T2" | "N8";
+type WorkShift = "Z" | "N" | "T1" | "T2" | "T3";
 
-export function generateSchedule(
+function generateScheduleOnce(
   year: number,
   month: number,
   pinnedOffDays: Schedule,
@@ -43,6 +46,7 @@ export function generateSchedule(
   holidayHistory: Record<string, number> = {},
 ): Schedule {
   if (staff.length === 0) return { ...pinnedOffDays };
+  rules = withNightCapacity(rules, staff, prefs, new Date(year, month + 1, 0).getDate());
   if (rotationMode(rules)) {
     return generateRotationSchedule(
       year,
@@ -105,7 +109,7 @@ export function generateSchedule(
 
   const personIs8h = (p: number) => norms[p].shiftHours === 8;
   const personDayShift = (p: number): "Z" | "T1" => (personIs8h(p) ? "T1" : "Z");
-  const personNightShift = (p: number): "N" | "N8" => (personIs8h(p) ? "N8" : "N");
+  const personNightShift = (p: number): "N" | "T3" => (personIs8h(p) ? "T3" : "N");
 
   const hasAfternoon =
     rules.weekdayAfternoonMax > 0 ||
@@ -119,9 +123,9 @@ export function generateSchedule(
 
   const personAllowsShift = (p: number, type: WorkShift): boolean => {
     const ps = preferredShift(p);
-    if (type === "N" || type === "N8") {
+    if (type === "N" || type === "T3") {
       if (type === "N" && personIs8h(p)) return false;
-      if (type === "N8" && !personIs8h(p)) return false;
+      if (type === "T3" && !personIs8h(p)) return false;
       if (!rules.hasNights && ps !== "8h") return false;
       if (ps === "Z" || ps === "T1" || ps === "T2" || ps === "T1T2") return false;
       return true;
@@ -135,13 +139,18 @@ export function generateSchedule(
   const read = (p: number) =>
     staffShiftReader(out, previous, following, staff[p].id, dates.length, previousDays);
 
+  // Persoane cu model fix (Z Z liber liber, blocuri T1/T2/T3): puse primele, nu mai sunt mutate.
+  const patterns = personPatterns(staff, prefs, rules);
+  const fixed = patterns.map((x) => x !== null);
+  const fixedPeople = staff.map((_, p) => p).filter((p) => fixed[p]);
+
   const coverageLoad = (di: number, bucket: "day" | "t2" | "night"): number => {
     let total = 0;
     for (let q = 0; q < staff.length; q++) {
       const s = out[shiftKey(staff[q].id, di)];
       if (bucket === "day" && (s === "Z" || s === "T1")) total++;
       if (bucket === "t2" && s === "T2") total++;
-      if (bucket === "night" && (s === "N" || s === "N8")) total++;
+      if (bucket === "night" && (s === "N" || s === "T3")) total++;
     }
     return total;
   };
@@ -167,19 +176,19 @@ export function generateSchedule(
     type: WorkShift,
     opts: typeof restOpts & { allowShortNightRest?: boolean } = restOpts,
   ): boolean => {
-    if (!personAllowsShift(p, type)) return false;
+    if (fixed[p] || !personAllowsShift(p, type)) return false;
     const id = staff[p].id;
     if (out[shiftKey(id, di)] || unavailable(p, di)) return false;
-    if (holidayZOn && isHolidayDay[di] && personIs8h(p) && type !== "N" && type !== "N8") {
+    if (holidayZOn && isHolidayDay[di] && personIs8h(p) && type !== "N" && type !== "T3") {
       return false; // sărbătorile se acoperă cu Z (12h) în rotație, nu cu T1/T2
     }
     if (totalWorked(p) >= norms[p].targetShifts) return false;
-    if (type === "N" || type === "N8") {
+    if (type === "N" || type === "T3") {
       const w = weekKeys[di];
       let weekNights = 0;
       for (let i = 0; i < dates.length; i++) {
         const s = out[shiftKey(id, i)];
-        if (weekKeys[i] === w && (s === "N" || s === "N8")) weekNights++;
+        if (weekKeys[i] === w && (s === "N" || s === "T3")) weekNights++;
       }
       if (weekNights >= rules.weeklyNights) return false;
     }
@@ -195,9 +204,9 @@ export function generateSchedule(
       if (isWorkShift(s)) {
         if (unavailable(p, i)) return false;
         const holidayZ = holidayZOn && personIs8h(p) && isHolidayDay[i];
-        if (holidayZ ? s !== "Z" && s !== "N8" : !personAllowsShift(p, s)) return false;
+        if (holidayZ ? s !== "Z" && s !== "T3" : !personAllowsShift(p, s)) return false;
       }
-      if (s === "N" || s === "N8") {
+      if (s === "N" || s === "T3") {
         const w = weekKeys[i];
         weeks[w] = (weeks[w] || 0) + 1;
         if (weeks[w] > rules.weeklyNights) return false;
@@ -209,6 +218,10 @@ export function generateSchedule(
     if (shortRestPhase && shortNightRestDays(reader, dates.length).length > 1) return false;
     return true;
   };
+
+  if (fixedPeople.length > 0) {
+    placePatterns({ year, month, staff, prefs, rules, previous, following, out }, fixedPeople);
+  }
 
   // Phase 0: sărbători legale pe Z (12h), în rotație între persoanele pe format 8h.
   // Turele nu consumă norma (sunt ore suplimentare) și nu intră în `counts`.
@@ -243,7 +256,7 @@ export function generateSchedule(
     }
   }
 
-  // Phase 1: Night shifts (N for 12h staff, N8 for 8h staff)
+  // Phase 1: Night shifts (N for 12h staff, T3 for 8h staff)
   const maxTargetNights = Math.max(0, ...norms.map((n) => n.targetNights));
   if (maxTargetNights > 0) {
     const nightCap = Math.max(1, rules.nightMax);
@@ -251,7 +264,7 @@ export function generateSchedule(
 
     for (let round = 0; round < maxTargetNights; round++) {
       for (const p of nightOrder) {
-        if (counts[p].n >= norms[p].targetNights) continue;
+        if (fixed[p] || counts[p].n >= norms[p].targetNights) continue;
         const id = staff[p].id;
         const nType = personNightShift(p);
         const dType = personDayShift(p);
@@ -400,6 +413,7 @@ export function generateSchedule(
 
   // Phase 3: Greedy completion of remaining shifts
   for (let p = 0; p < staff.length; p++) {
+    if (fixed[p]) continue;
     const dType = personDayShift(p);
     for (
       let attempt = 0;
@@ -440,6 +454,7 @@ export function generateSchedule(
 
   // Phase 4: 1-hop displacement repair if a day is at capacity.
   for (let p = 0; p < staff.length; p++) {
+    if (fixed[p]) continue;
     const dType = personDayShift(p);
     while (totalDayLike(p) < norms[p].dayTarget) {
       let repaired = false;
@@ -449,7 +464,7 @@ export function generateSchedule(
           .map((_, q) => q)
           .filter((q) => {
             const s = out[shiftKey(staff[q].id, di)];
-            return s === "Z" || s === "T1";
+            return !fixed[q] && (s === "Z" || s === "T1");
           });
         if (occupants.length < dayCap(di)) {
           out[shiftKey(staff[p].id, di)] = dType;
@@ -490,6 +505,7 @@ export function generateSchedule(
     if (underIndex === -1) break;
     let moved = false;
     for (let p = 0; p < staff.length && !moved; p++) {
+      if (fixed[p]) continue;
       const id = staff[p].id;
       const dType = personDayShift(p);
       if (out[shiftKey(id, underIndex)] || unavailable(p, underIndex)) continue;
@@ -516,6 +532,7 @@ export function generateSchedule(
       if (underIndex === -1) break;
       let moved = false;
       for (let p = 0; p < staff.length && !moved; p++) {
+        if (fixed[p]) continue;
         const id = staff[p].id;
         if (out[shiftKey(id, underIndex)] || unavailable(p, underIndex)) continue;
         for (let source = 0; source < dates.length; source++) {
@@ -542,6 +559,7 @@ export function generateSchedule(
       if (underIndex === -1) break;
       let moved = false;
       for (let p = 0; p < staff.length && !moved; p++) {
+        if (fixed[p]) continue;
         const id = staff[p].id;
         const nType = personNightShift(p);
         if (out[shiftKey(id, underIndex)] || unavailable(p, underIndex)) continue;
@@ -621,7 +639,7 @@ export function generateSchedule(
     for (let p = 0; p < staff.length; p++) {
       const pId = staff[p].id;
       for (let q = 0; q < staff.length; q++) {
-        if (p === q || premiums[p] <= premiums[q]) continue;
+        if (p === q || fixed[p] || fixed[q] || premiums[p] <= premiums[q]) continue;
         const qId = staff[q].id;
         for (let a = 0; a < dates.length; a++) {
           const type = out[shiftKey(pId, a)];
@@ -669,6 +687,72 @@ export function generateSchedule(
   return out;
 }
 
+/**
+ * Generează programul încercând mai multe ordini ale persoanelor (euristica depinde de ordine)
+ * și îl păstrează pe cel cu cele mai puține lipsuri de normă și goluri de acoperire.
+ * Nu se aplică rotațiilor sau persoanelor cu model fix: ciclul lor depinde de poziția în listă.
+ */
+export function generateSchedule(
+  year: number,
+  month: number,
+  pinnedOffDays: Schedule,
+  staff: StaffMember[],
+  prefs: Preferences,
+  rules: Rules,
+  previous: Schedule = {},
+  following: Schedule = {},
+  holidayHistory: Record<string, number> = {},
+): Schedule {
+  const first = generateScheduleOnce(
+    year,
+    month,
+    pinnedOffDays,
+    staff,
+    prefs,
+    rules,
+    previous,
+    following,
+    holidayHistory,
+  );
+  const hasPattern = personPatterns(staff, prefs, rules).some((x) => x !== null);
+  if (staff.length < 3 || hasPattern || rotationMode(rules)) return first;
+
+  const score = (schedule: Schedule): number => {
+    const v = validateSchedule(year, month, schedule, staff, prefs, rules, previous, following);
+    let total = 0;
+    for (const member of staff) total += Math.abs(v.stats[member.id]?.diff ?? 0);
+    for (const w of v.warnings) {
+      if (w.startsWith("Ziua")) total += 100;
+      else if (w.includes("nopți din")) total += 12;
+    }
+    return total;
+  };
+
+  let best = first;
+  let bestScore = score(first);
+  const attempts = Math.min(staff.length - 1, 7);
+  for (let k = 1; k <= attempts && bestScore > 0; k++) {
+    const rotated = [...staff.slice(k), ...staff.slice(0, k)];
+    const candidate = generateScheduleOnce(
+      year,
+      month,
+      pinnedOffDays,
+      rotated,
+      prefs,
+      rules,
+      previous,
+      following,
+      holidayHistory,
+    );
+    const candidateScore = score(candidate);
+    if (candidateScore < bestScore) {
+      best = candidate;
+      bestScore = candidateScore;
+    }
+  }
+  return best;
+}
+
 export function generateForCategories(
   year: number,
   month: number,
@@ -699,24 +783,24 @@ export function generateForCategories(
     }
   }
 
-  for (const cat of catsToRun) {
-    const catStaff = staff.filter((m) => m.categoryId === cat.id);
-    const catIds = new Set(catStaff.map((m) => m.id));
-    const catPinned: Schedule = {};
+  // Fiecare punct de lucru (sau categoria, dacă nu are puncte) se generează separat, cu regulile lui.
+  for (const group of buildGroups(catsToRun, staff, prefs)) {
+    const groupIds = new Set(group.staff.map((m) => m.id));
+    const groupPinned: Schedule = {};
     for (const [k, v] of Object.entries(currentSchedule)) {
       if (v !== "C" && v !== "L" && v !== "R") continue;
       const sep = k.lastIndexOf(":");
-      if (sep > 0 && catIds.has(k.slice(0, sep))) {
-        catPinned[k] = v;
+      if (sep > 0 && groupIds.has(k.slice(0, sep))) {
+        groupPinned[k] = v;
       }
     }
     const generated = generateSchedule(
       year,
       month,
-      catPinned,
-      catStaff,
+      groupPinned,
+      group.staff,
       prefs,
-      cat.rules,
+      group.rules,
       previous,
       following,
       holidayHistory,

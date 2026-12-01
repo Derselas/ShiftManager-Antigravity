@@ -11,6 +11,7 @@ import {
   type Preference,
   type Preferences,
   type Rules,
+  type WorkLocation,
   type Schedule,
   type Shift,
   type StaffCategory,
@@ -60,11 +61,13 @@ function safeParse<T>(raw: string | null, fallback: T): T {
 
 function normalizeShift(value: unknown): Shift | null {
   if (value === "D" || value === "Z") return "Z";
+  // Cod vechi „N8” (noapte 8h) redenumit în „T3”.
+  if (value === "N8") return "T3";
   if (
     value === "T1" ||
     value === "T2" ||
     value === "N" ||
-    value === "N8" ||
+    value === "T3" ||
     value === "C" ||
     value === "L" ||
     value === "R"
@@ -79,7 +82,7 @@ export function normalizeCategories(raw: unknown, fallbackRules?: Partial<Rules>
     return DEFAULT_CATEGORIES.map((c, idx) =>
       idx === 0 && fallbackRules
         ? { ...c, rules: normalizeRules(fallbackRules) }
-        : { ...c, rules: { ...c.rules } },
+        : { ...c, rules: { ...c.rules }, ...(c.locations ? { locations: c.locations.map((l) => ({ ...l, rules: { ...l.rules } })) } : {}) },
     );
   }
   const list = raw
@@ -89,11 +92,20 @@ export function normalizeCategories(raw: unknown, fallbackRules?: Partial<Rules>
       if (typeof obj.id !== "string" || typeof obj.name !== "string") return null;
       const color: CategoryColor =
         obj.color && VALID_COLORS.has(obj.color) ? obj.color : "blue";
+      const locations = Array.isArray(obj.locations)
+        ? obj.locations
+            .filter(
+              (l): l is WorkLocation =>
+                Boolean(l) && typeof l.id === "string" && typeof l.name === "string",
+            )
+            .map((l) => ({ id: l.id, name: l.name, rules: normalizeRules(l.rules) }))
+        : [];
       return {
         id: obj.id,
         name: obj.name,
         color,
         rules: normalizeRules(obj.rules),
+        ...(locations.length > 0 ? { locations } : {}),
       };
     })
     .filter((x): x is StaffCategory => x !== null);
@@ -171,9 +183,12 @@ export function migratePreferencesKeys(
           ? "Z"
           : rawShift === "T1" || rawShift === "T2" || rawShift === "T1T2" || rawShift === "8h"
             ? rawShift
-            : rawShift === "N8"
+            : rawShift === "T3" || rawShift === "N8"
               ? "8h"
               : "any",
+      ...(typeof pref.locationId === "string" && pref.locationId
+        ? { locationId: pref.locationId }
+        : {}),
     };
     if (/^\d+$/.test(k)) {
       const member = staff[Number(k)];

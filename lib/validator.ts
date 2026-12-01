@@ -9,9 +9,9 @@ import {
   previousMonthPremium,
   weekKey,
 } from "./holidays.ts";
-import { computePersonNorm, countMonthWorkingDays } from "./norm.ts";
+import { computePersonNorm, countMonthWorkingDays, withNightCapacity } from "./norm.ts";
 import { monthOvertime } from "./overtime.ts";
-import { rotationMode } from "./rotation.ts";
+import { personPattern, rotationMode } from "./rotation.ts";
 import {
   isWorkShift,
   restConflicts,
@@ -41,6 +41,7 @@ export function validateSchedule(
   following: Schedule = {},
   categoryPrefix = "",
 ): ValidationResult {
+  rules = withNightCapacity(rules, staff, prefs, new Date(year, month + 1, 0).getDate());
   const is8h = rules.shiftHours === 8;
   const hasAfternoon =
     is8h && (rules.weekdayAfternoonMax > 0 || rules.weekendAfternoonMax > 0);
@@ -53,7 +54,6 @@ export function validateSchedule(
   // nopțile/lună și săptămână nu au limită, iar la „Z Z liber liber” norma nu e țintă fixă.
   const rotation = rotationMode(rules);
   const weeklyRotation = rotation === "weekly";
-  const twoOnTwoOff = rotation === "twoOnTwoOff";
   const restOpts = {
     shiftHours: rules.shiftHours,
     allowConsecutiveDays: rules.allowConsecutiveDays || Boolean(rotationMode(rules)),
@@ -76,7 +76,7 @@ export function validateSchedule(
     let t1 = 0;
     let t2 = 0;
     let n = 0;
-    let n8 = 0;
+    let t3 = 0;
     let c = 0;
     let l = 0;
     let r = 0;
@@ -89,7 +89,7 @@ export function validateSchedule(
       if (s === "T1") t1++;
       if (s === "T2") t2++;
       if (s === "N") n++;
-      if (s === "N8") n8++;
+      if (s === "T3") t3++;
       if (s === "C") c++;
       if (s === "L") l++;
       if (s === "R") r++;
@@ -98,6 +98,16 @@ export function validateSchedule(
     }
 
     const memberPref = prefs[member.id];
+    // Model fix al persoanei (Z Z liber liber sau blocuri săptămânale T1/T2/T3): Z consecutive și
+    // nopți T3 consecutive sunt permise, iar numărul de nopți/normă nu sunt ținte fixe.
+    const pattern = personPattern(rules, memberPref?.preferredShift ?? "any");
+    const memberRestOpts = pattern
+      ? {
+          ...restOpts,
+          allowConsecutiveDays: true,
+          allowConsecutiveNights: pattern.type === "weekly" && pattern.kinds.includes("T3"),
+        }
+      : restOpts;
     const norm = computePersonNorm(
       dates,
       holidays,
@@ -107,7 +117,7 @@ export function validateSchedule(
       monthWorkingDays,
       memberPref,
     );
-    const totalNights = n + n8;
+    const totalNights = n + t3;
     // Z lucrat în sărbători legale (format 8h) = ore suplimentare, în afara normei.
     const overtimeInfo =
       norm.shiftHours === 8 && rules.shiftHours === 8
@@ -119,7 +129,7 @@ export function validateSchedule(
       t1,
       t2,
       n: totalNights,
-      n8,
+      t3,
       c,
       l,
       r,
@@ -147,7 +157,7 @@ export function validateSchedule(
     for (let i = 0; i < dates.length; i++) {
       const k = shiftKey(member.id, i);
       const s = schedule[k];
-      if (s === "N" || s === "N8") {
+      if (s === "N" || s === "T3") {
         if (
           memberPref?.preferredShift === "Z" ||
           memberPref?.preferredShift === "T1" ||
@@ -162,11 +172,11 @@ export function validateSchedule(
         warn(k, `${member.name} lucrează într-o zi indisponibilă (${i + 1})`);
       }
 
-      for (const other of restConflicts(reader, i, s, restOpts)) {
+      for (const other of restConflicts(reader, i, s, memberRestOpts)) {
         if (other >= 0 && other < dates.length && other < i) continue;
         const otherShift = reader(other);
         const is12hNight = s === "N" || otherShift === "N";
-        const is8hNight = s === "N8" || otherShift === "N8";
+        const is8hNight = s === "T3" || otherShift === "T3";
         const t2ToMorning =
           (s === "T2" && (otherShift === "T1" || otherShift === "Z")) ||
           ((s === "T1" || s === "Z") && otherShift === "T2");
@@ -178,7 +188,7 @@ export function validateSchedule(
               ? `${member.name}: după noapte (12h), ziua ieșirii trebuie liberă (conflict ${i + 1} / ${otherDate})`
               : `${member.name}: după noapte (12h), ziua ieșirii și următoarea trebuie libere (conflict ${i + 1} / ${otherDate})`
             : is8hNight
-              ? `${member.name}: după noapte 22–07 (N8), ziua următoare trebuie liberă (${i + 1} / ${otherDate})`
+              ? `${member.name}: după noapte 22–07 (T3), ziua următoare trebuie liberă (${i + 1} / ${otherDate})`
               : t2ToMorning
                 ? `${member.name}: repaus sub 12h între T2 (14–22) și tura de dimineață (${i + 1} / ${otherDate})`
                 : `${member.name}: repaus sub 24h după tura de zi (${i + 1} / ${otherDate})`,
@@ -201,7 +211,7 @@ export function validateSchedule(
       }
     }
 
-    if (rules.hasNights && !weeklyRotation) {
+    if (rules.hasNights && !weeklyRotation && !pattern) {
       for (const [w, list] of Object.entries(weeks)) {
         if (list.length > rules.weeklyNights) {
           for (const i of list) {
@@ -214,7 +224,7 @@ export function validateSchedule(
       }
     }
 
-    if (diff !== 0 && !twoOnTwoOff) {
+    if (diff !== 0 && pattern?.type !== "twoOnTwoOff") {
       warnings.push(
         `${prefix}${member.name}: ${diff > 0 ? "depășire" : "lipsă"} de ${Math.abs(diff)}h față de normă`,
       );
@@ -230,7 +240,7 @@ export function validateSchedule(
       const s = schedule[shiftKey(member.id, i)];
       if (s === "Z" || s === "T1") d++;
       if (s === "T2") t2++;
-      if (s === "N" || s === "N8") n++;
+      if (s === "N" || s === "T3") n++;
     }
     const minD = wd ? rules.weekdayDayMin : rules.weekendDayMin;
     const maxD = wd ? rules.weekdayDayMax : rules.weekendDayMax;

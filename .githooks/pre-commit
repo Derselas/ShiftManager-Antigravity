@@ -9,3 +9,4 @@ fi
 # Incrementează automat patch-ul versiunii (ex. 1.0.0 -> 1.0.1) și adaugă în commit
 node scripts/bump-version.mjs patch
 git add package.json lib/version.ts
+[ -f package-lock.json ] && git add package-lock.json || true

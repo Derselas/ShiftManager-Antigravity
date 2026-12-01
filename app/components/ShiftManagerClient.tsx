@@ -38,12 +38,14 @@ import {
   type Schedule,
   type StaffCategory,
   type StaffMember,
+  type WorkLocation,
   type ValidationResult,
   type Version,
 } from "@/lib/types";
 import { validateSchedule } from "@/lib/validator";
 import { APP_AUTHOR, APP_VERSION } from "@/lib/version";
 import { buildShiftIcs, icsFileName } from "@/lib/ics";
+import { buildGroups, rulesForStaff, staffLocation } from "@/lib/groups";
 import { monthOvertime } from "@/lib/overtime";
 import { supportsStrictRotation } from "@/lib/rotation";
 import { CategoryModal } from "./CategoryModal";
@@ -103,7 +105,7 @@ export function ShiftManagerClient() {
   });
 
   const [panel, setPanel] = useState<"staff" | "rules" | "stats" | null>(null);
-  const [paintShift, setPaintShift] = useState<"cycle" | "Z" | "N" | "T1" | "T2" | "N8" | "C" | "L" | "R" | "clear">("cycle");
+  const [paintShift, setPaintShift] = useState<"cycle" | "Z" | "N" | "T1" | "T2" | "T3" | "C" | "L" | "R" | "clear">("cycle");
   const [newName, setNewName] = useState("");
   const [newMemberCatId, setNewMemberCatId] = useState<string>(DEFAULT_CATEGORIES[0].id);
   const [dragKey, setDragKey] = useState<string | null>(null);
@@ -140,10 +142,27 @@ export function ShiftManagerClient() {
     [activeCategory, staff],
   );
 
-  const rulesTargetCategory = useMemo(() => {
-    if (activeCategory) return activeCategory;
-    return categories.find((c) => c.id === rulesEditCatId) ?? categories[0];
-  }, [activeCategory, categories, rulesEditCatId]);
+  // Ținta panoului „Reguli”: o categorie sau un punct de lucru al ei.
+  const rulesTargets = useMemo(() => {
+    const list: { key: string; label: string; categoryId: string; locationId?: string; rules: Rules }[] = [];
+    for (const c of visibleCategories) {
+      if (c.locations && c.locations.length > 0) {
+        for (const l of c.locations) {
+          list.push({
+            key: `${c.id}:${l.id}`,
+            label: `${c.name} · ${l.name}`,
+            categoryId: c.id,
+            locationId: l.id,
+            rules: l.rules,
+          });
+        }
+      } else {
+        list.push({ key: c.id, label: c.name, categoryId: c.id, rules: c.rules });
+      }
+    }
+    return list;
+  }, [visibleCategories]);
+  const rulesTarget = rulesTargets.find((t) => t.key === rulesEditCatId) ?? rulesTargets[0];
 
   const staffCategoryMap = useMemo(() => {
     const map = new Map<string, StaffCategory>();
@@ -177,17 +196,25 @@ export function ShiftManagerClient() {
     try {
       const current = loadMonthData(localStorage, year, month, staff);
       setSchedule(current.schedule);
-      setPrefs(current.prefs);
       setVersions(current.versions);
 
       const prevDate = new Date(year, month - 1, 1);
       const nextDate = new Date(year, month + 1, 1);
-      const previous = loadMonthData(
+      const previousData = loadMonthData(
         localStorage,
         prevDate.getFullYear(),
         prevDate.getMonth(),
         staff,
-      ).schedule;
+      );
+      const previous = previousData.schedule;
+      // Punctul de lucru se păstrează de la o lună la alta, până îl schimbi.
+      const inheritedPrefs = { ...current.prefs };
+      for (const [id, p] of Object.entries(previousData.prefs)) {
+        if (p.locationId && !inheritedPrefs[id]?.locationId) {
+          inheritedPrefs[id] = { ...(inheritedPrefs[id] ?? EMPTY_PREFERENCE), locationId: p.locationId };
+        }
+      }
+      setPrefs(inheritedPrefs);
       const following = loadMonthData(
         localStorage,
         nextDate.getFullYear(),
@@ -230,55 +257,60 @@ export function ShiftManagerClient() {
   }, [categories, staff]);
 
   // Validate each visible category independently according to its own rules
-  const validationsByCategory = useMemo(() => {
+  // Grupuri de lucru: câte unul pe punct de lucru (sau pe categorie, dacă nu are puncte).
+  const groups = useMemo(
+    () => buildGroups(visibleCategories, staff, prefs),
+    [visibleCategories, staff, prefs],
+  );
+
+  const validationsByGroup = useMemo(() => {
     const map: Record<string, ValidationResult> = {};
-    for (const cat of visibleCategories) {
-      const catStaff = staff.filter((m) => m.categoryId === cat.id);
-      map[cat.id] = validateSchedule(
+    for (const g of groups) {
+      map[g.key] = validateSchedule(
         year,
         month,
         schedule,
-        catStaff,
+        g.staff,
         prefs,
-        cat.rules,
+        g.rules,
         adjacent.previous,
         adjacent.following,
-        visibleCategories.length > 1 ? cat.name : "",
+        groups.length > 1 ? g.label : "",
       );
     }
     return map;
-  }, [visibleCategories, staff, year, month, schedule, prefs, adjacent]);
+  }, [groups, year, month, schedule, prefs, adjacent]);
 
   const combinedWarnings = useMemo(
-    () => visibleCategories.flatMap((c) => validationsByCategory[c.id]?.warnings ?? []),
-    [visibleCategories, validationsByCategory],
+    () => groups.flatMap((g) => validationsByGroup[g.key]?.warnings ?? []),
+    [groups, validationsByGroup],
   );
 
   const combinedCellWarnings = useMemo(() => {
     const out: Record<string, string[]> = {};
-    for (const c of visibleCategories) {
-      const cw = validationsByCategory[c.id]?.cellWarnings ?? {};
-      Object.assign(out, cw);
+    for (const g of groups) {
+      Object.assign(out, validationsByGroup[g.key]?.cellWarnings ?? {});
     }
     return out;
-  }, [visibleCategories, validationsByCategory]);
+  }, [groups, validationsByGroup]);
 
   const combinedStats = useMemo(() => {
     const out: ValidationResult["stats"] = {};
-    for (const c of visibleCategories) {
-      Object.assign(out, validationsByCategory[c.id]?.stats ?? {});
+    for (const g of groups) {
+      Object.assign(out, validationsByGroup[g.key]?.stats ?? {});
     }
     return out;
-  }, [visibleCategories, validationsByCategory]);
+  }, [groups, validationsByGroup]);
 
   // Ore suplimentare (Z în sărbători legale, format 8h) din lunile anterioare, pentru
   // rotația sărbătorilor și soldul de recuperare (calculat în funcție de lunile salvate).
   const overtimeHistory = useMemo(() => {
     const earned: Record<string, number> = {};
     const recovered: Record<string, number> = {};
-    const eligible = staff.filter(
-      (m) => (staffCategoryMap.get(m.categoryId)?.rules.shiftHours ?? 12) === 8,
-    );
+    const eligible = staff.filter((m) => {
+      const cat = staffCategoryMap.get(m.categoryId);
+      return (cat ? rulesForStaff(cat, prefs[m.id]) : undefined)?.shiftHours === 8;
+    });
     if (eligible.length === 0) return { earned, recovered };
     for (let back = 1; back <= 24; back++) {
       const d = new Date(year, month - back, 1);
@@ -296,7 +328,7 @@ export function ShiftManagerClient() {
       }
     }
     return { earned, recovered };
-  }, [staff, staffCategoryMap, year, month]);
+  }, [staff, staffCategoryMap, prefs, year, month]);
 
   const commit = useCallback(
     (next: Schedule, label = "Salvat local în browser") => {
@@ -399,12 +431,12 @@ export function ShiftManagerClient() {
       return;
     }
 
-    const sequence: ("Z" | "N" | "T1" | "T2" | "N8" | "C" | "L" | "R")[] = [
+    const sequence: ("Z" | "N" | "T1" | "T2" | "T3" | "C" | "L" | "R")[] = [
       "Z",
       "N",
       "T1",
       "T2",
-      "N8",
+      "T3",
       "C",
       "L",
       "R",
@@ -469,14 +501,23 @@ export function ShiftManagerClient() {
     name: string;
     color: CategoryColor;
     rules: Rules;
+    locations?: WorkLocation[];
   }) => {
+    const locations = payload.locations?.map((l) => ({ ...l, rules: normalizeRules(l.rules) }));
     if (payload.id) {
       setCategories((prev) =>
-        prev.map((c) =>
-          c.id === payload.id
-            ? { ...c, name: payload.name, color: payload.color, rules: normalizeRules(payload.rules) }
-            : c,
-        ),
+        prev.map((c) => {
+          if (c.id !== payload.id) return c;
+          const { locations: _old, ...rest } = c;
+          void _old;
+          return {
+            ...rest,
+            name: payload.name,
+            color: payload.color,
+            rules: normalizeRules(payload.rules),
+            ...(locations && locations.length > 0 ? { locations } : {}),
+          };
+        }),
       );
       setStatus(`Categoria „${payload.name}” actualizată`);
     } else {
@@ -485,6 +526,7 @@ export function ShiftManagerClient() {
         name: payload.name,
         color: payload.color,
         rules: normalizeRules(payload.rules),
+        ...(locations && locations.length > 0 ? { locations } : {}),
       };
       setCategories((prev) => [...prev, created]);
       setActivePage(created.id);
@@ -521,10 +563,27 @@ export function ShiftManagerClient() {
     });
   };
 
-  const handleUpdateCategoryRules = (catId: string, nextRules: Rules) => {
+  const handleUpdateTargetRules = (
+    target: { categoryId: string; locationId?: string },
+    nextRules: Rules,
+  ) => {
     const clean = normalizeRules(nextRules);
-    setCategories((prev) => prev.map((c) => (c.id === catId ? { ...c, rules: clean } : c)));
-    setStatus("Reguli salvate pentru categorie");
+    setCategories((prev) =>
+      prev.map((c) => {
+        if (c.id !== target.categoryId) return c;
+        if (!target.locationId || !c.locations) return { ...c, rules: clean };
+        const locations = c.locations.map((l) =>
+          l.id === target.locationId ? { ...l, rules: clean } : l,
+        );
+        // regulile categoriei urmează primul punct (folosite în titluri și norma afișată)
+        return {
+          ...c,
+          locations,
+          rules: locations[0].id === target.locationId ? clean : c.rules,
+        };
+      }),
+    );
+    setStatus(target.locationId ? "Reguli salvate pentru punctul de lucru" : "Reguli salvate pentru categorie");
   };
 
   const handleAddStaff = () => {
@@ -543,6 +602,14 @@ export function ShiftManagerClient() {
 
   const handleChangeStaffCategory = (id: string, categoryId: string) => {
     setStaff((s) => s.map((m) => (m.id === id ? { ...m, categoryId } : m)));
+    // Punctul de lucru aparține categoriei: la schimbarea categoriei se alege din nou.
+    setPrefs((p) => {
+      const current = p[id];
+      if (!current?.locationId) return p;
+      const { locationId: _removed, ...rest } = current;
+      void _removed;
+      return { ...p, [id]: rest };
+    });
     setStatus("Categorie actualizată");
   };
 
@@ -578,6 +645,7 @@ export function ShiftManagerClient() {
     const rows = [
       [
         "Categorie",
+        "Punct de lucru",
         "Nume",
         ...dates.map((d) => String(d.getDate())),
         "Ore totale",
@@ -593,6 +661,7 @@ export function ShiftManagerClient() {
             const s = combinedStats[member.id];
             return [
               cat.name,
+              staffLocation(cat, prefs[member.id])?.name ?? "",
               member.name,
               ...dates.map((_, i) => schedule[shiftKey(member.id, i)] || ""),
               String(s?.total ?? 0),
@@ -989,17 +1058,39 @@ export function ShiftManagerClient() {
                       onChange={(e) => handleRenameStaff(member.id, e.target.value)}
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-900"
                     />
-                    <select
-                      value={member.categoryId}
-                      onChange={(e) => handleChangeStaffCategory(member.id, e.target.value)}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
-                    >
-                      {categories.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="flex flex-col gap-1">
+                      <select
+                        value={member.categoryId}
+                        onChange={(e) => handleChangeStaffCategory(member.id, e.target.value)}
+                        className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+                      >
+                        {categories.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                      {(() => {
+                        const memberCat = staffCategoryMap.get(member.categoryId);
+                        if (!memberCat?.locations || memberCat.locations.length === 0) return null;
+                        return (
+                          <select
+                            value={staffLocation(memberCat, pref)?.id}
+                            title="Punctul de lucru în această lună"
+                            onChange={(e) =>
+                              handleUpdatePref(member.id, { ...pref, locationId: e.target.value })
+                            }
+                            className="rounded-lg border border-blue-200 bg-blue-50/60 px-2.5 py-1.5 text-xs font-semibold text-blue-900"
+                          >
+                            {memberCat.locations.map((l) => (
+                              <option key={l.id} value={l.id}>
+                                {l.name}
+                              </option>
+                            ))}
+                          </select>
+                        );
+                      })()}
+                    </div>
                     <input
                       key={`u-${member.id}-${year}-${month}-${pref.unavailable.join(",")}`}
                       placeholder="Indisponibil: ex. 3, 12"
@@ -1034,12 +1125,12 @@ export function ShiftManagerClient() {
                       }
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800"
                     >
-                      <option value="any">Oricare (12h: Z + N)</option>
-                      <option value="Z">Doar Zi 12h (Z, fără nopți)</option>
-                      <option value="T1">8h Dimineață (T1: 07–15)</option>
-                      <option value="T2">8h După-masă (T2: 14–22)</option>
-                      <option value="T1T2">8h Dimineață + După-masă (T1 + T2)</option>
-                      <option value="8h">8h 3 schimburi (T1 + T2 + N8)</option>
+                      <option value="any">Ca în categorie</option>
+                      <option value="Z">Z Z liber liber (12h, fără nopți)</option>
+                      <option value="T1">Doar T1 (8h 07–15, luni–vineri)</option>
+                      <option value="T2">Doar T2 (8h 14–22, luni–vineri)</option>
+                      <option value="T1T2">T1 + T2 (rotație săptămânală)</option>
+                      <option value="8h">T1 + T2 + T3 (rotație săptămânală, noapte)</option>
                     </select>
                     <button
                       type="button"
@@ -1085,27 +1176,27 @@ export function ShiftManagerClient() {
           </section>
         )}
 
-        {panel === "rules" && rulesTargetCategory && (
+        {panel === "rules" && rulesTarget && (
           <section className="no-print mb-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
-                  Reguli de lucru — {rulesTargetCategory.name}
+                  Reguli de lucru — {rulesTarget.label}
                 </h3>
                 <p className="text-xs text-slate-500">
                   Fiecare categorie are propriul tip de program, ore pe tură și limite de acoperire
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                {!activeCategory && (
+                {rulesTargets.length > 1 && (
                   <select
-                    value={rulesTargetCategory.id}
+                    value={rulesTarget.key}
                     onChange={(e) => setRulesEditCatId(e.target.value)}
                     className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800"
                   >
-                    {categories.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
+                    {rulesTargets.map((t) => (
+                      <option key={t.key} value={t.key}>
+                        {t.label}
                       </option>
                     ))}
                   </select>
@@ -1125,12 +1216,12 @@ export function ShiftManagerClient() {
               <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
                 <span className="font-semibold text-slate-700">Tip program (ore / tură)</span>
                 <select
-                  value={rulesTargetCategory.rules.shiftHours}
+                  value={rulesTarget.rules.shiftHours}
                   onChange={(e) => {
                     const to8h = Number(e.target.value) === 8;
-                    const r = rulesTargetCategory.rules;
-                    handleUpdateCategoryRules(
-                      rulesTargetCategory.id,
+                    const r = rulesTarget.rules;
+                    handleUpdateTargetRules(
+                      rulesTarget,
                       to8h
                         ? {
                             ...r,
@@ -1163,18 +1254,18 @@ export function ShiftManagerClient() {
                 <span className="font-semibold text-slate-700">Include ture de noapte (N)</span>
                 <input
                   type="checkbox"
-                  checked={rulesTargetCategory.rules.hasNights}
+                  checked={rulesTarget.rules.hasNights}
                   onChange={(e) =>
-                    handleUpdateCategoryRules(rulesTargetCategory.id, {
-                      ...rulesTargetCategory.rules,
+                    handleUpdateTargetRules(rulesTarget, {
+                      ...rulesTarget.rules,
                       hasNights: e.target.checked,
-                      nightMin: e.target.checked ? Math.max(1, rulesTargetCategory.rules.nightMin) : 0,
-                      nightMax: e.target.checked ? Math.max(1, rulesTargetCategory.rules.nightMax) : 0,
+                      nightMin: e.target.checked ? Math.max(1, rulesTarget.rules.nightMin) : 0,
+                      nightMax: e.target.checked ? Math.max(1, rulesTarget.rules.nightMax) : 0,
                       monthlyNights: e.target.checked
-                        ? Math.max(4, rulesTargetCategory.rules.monthlyNights)
+                        ? Math.max(4, rulesTarget.rules.monthlyNights)
                         : 0,
                       weeklyNights: e.target.checked
-                        ? Math.max(2, rulesTargetCategory.rules.weeklyNights)
+                        ? Math.max(2, rulesTarget.rules.weeklyNights)
                         : 0,
                     })
                   }
@@ -1186,10 +1277,10 @@ export function ShiftManagerClient() {
                 <span className="font-semibold text-slate-700">Permite zile consecutive (Z→Z)</span>
                 <input
                   type="checkbox"
-                  checked={rulesTargetCategory.rules.allowConsecutiveDays}
+                  checked={rulesTarget.rules.allowConsecutiveDays}
                   onChange={(e) =>
-                    handleUpdateCategoryRules(rulesTargetCategory.id, {
-                      ...rulesTargetCategory.rules,
+                    handleUpdateTargetRules(rulesTarget, {
+                      ...rulesTarget.rules,
                       allowConsecutiveDays: e.target.checked,
                     })
                   }
@@ -1197,19 +1288,19 @@ export function ShiftManagerClient() {
                 />
               </label>
 
-              {supportsStrictRotation(rulesTargetCategory.rules) !== null && (
+              {supportsStrictRotation(rulesTarget.rules) !== null && (
                 <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
                   <span className="font-semibold text-slate-700">
-                    {rulesTargetCategory.rules.shiftHours === 12
+                    {rulesTarget.rules.shiftHours === 12
                       ? "Rotație strictă: Z, Z, liber, liber"
-                      : "Rotație strictă: săptămâni alternate T1 / T2 / N8, weekend pe Z suplimentar"}
+                      : "Rotație strictă: săptămâni alternate T1 / T2 / T3, weekend pe Z suplimentar"}
                   </span>
                   <input
                     type="checkbox"
-                    checked={Boolean(rulesTargetCategory.rules.strictRotation)}
+                    checked={Boolean(rulesTarget.rules.strictRotation)}
                     onChange={(e) =>
-                      handleUpdateCategoryRules(rulesTargetCategory.id, {
-                        ...rulesTargetCategory.rules,
+                      handleUpdateTargetRules(rulesTarget, {
+                        ...rulesTarget.rules,
                         strictRotation: e.target.checked,
                       })
                     }
@@ -1218,17 +1309,17 @@ export function ShiftManagerClient() {
                 </label>
               )}
 
-              {rulesTargetCategory.rules.shiftHours === 8 && (
+              {rulesTarget.rules.shiftHours === 8 && (
                 <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
                   <span className="font-semibold text-slate-700">
                     Sărbători legale pe Z (12h) în rotație, ore suplimentare recuperate cu liber (R)
                   </span>
                   <input
                     type="checkbox"
-                    checked={Boolean(rulesTargetCategory.rules.holidayZOvertime)}
+                    checked={Boolean(rulesTarget.rules.holidayZOvertime)}
                     onChange={(e) =>
-                      handleUpdateCategoryRules(rulesTargetCategory.id, {
-                        ...rulesTargetCategory.rules,
+                      handleUpdateTargetRules(rulesTarget, {
+                        ...rulesTarget.rules,
                         holidayZOvertime: e.target.checked,
                       })
                     }
@@ -1237,17 +1328,17 @@ export function ShiftManagerClient() {
                 </label>
               )}
 
-              {rulesTargetCategory.rules.shiftHours === 12 && rulesTargetCategory.rules.hasNights && (
+              {rulesTarget.rules.shiftHours === 12 && rulesTarget.rules.hasNights && (
                 <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
                   <span className="font-semibold text-slate-700">
                     Excepție repaus după noapte (izolat, max 1/lună/persoană, doar pentru normă)
                   </span>
                   <input
                     type="checkbox"
-                    checked={Boolean(rulesTargetCategory.rules.allowShortNightRest)}
+                    checked={Boolean(rulesTarget.rules.allowShortNightRest)}
                     onChange={(e) =>
-                      handleUpdateCategoryRules(rulesTargetCategory.id, {
-                        ...rulesTargetCategory.rules,
+                      handleUpdateTargetRules(rulesTarget, {
+                        ...rulesTarget.rules,
                         allowShortNightRest: e.target.checked,
                       })
                     }
@@ -1261,9 +1352,9 @@ export function ShiftManagerClient() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {NUMERIC_RULE_FIELDS.filter(
                 ([, , group]) =>
-                  group !== "afternoon" || rulesTargetCategory.rules.shiftHours === 8,
+                  group !== "afternoon" || rulesTarget.rules.shiftHours === 8,
               ).map(([label, key, group]) => {
-                const disabled = group === "night" && !rulesTargetCategory.rules.hasNights;
+                const disabled = group === "night" && !rulesTarget.rules.hasNights;
                 return (
                   <label
                     key={key}
@@ -1277,12 +1368,12 @@ export function ShiftManagerClient() {
                       min={0}
                       max={15}
                       disabled={disabled}
-                      value={Number(rulesTargetCategory.rules[key])}
+                      value={Number(rulesTarget.rules[key])}
                       onChange={(e) => {
                         const v = Number.parseInt(e.target.value, 10);
                         const clamped = Number.isNaN(v) ? 0 : Math.max(0, Math.min(15, v));
-                        handleUpdateCategoryRules(rulesTargetCategory.id, {
-                          ...rulesTargetCategory.rules,
+                        handleUpdateTargetRules(rulesTarget, {
+                          ...rulesTarget.rules,
                           [key]: clamped,
                         });
                       }}
@@ -1316,6 +1407,8 @@ export function ShiftManagerClient() {
               {visibleStaff.map((m) => {
                 const s = combinedStats[m.id];
                 const cat = staffCategoryMap.get(m.categoryId);
+                const mRules = cat ? rulesForStaff(cat, prefs[m.id]) : undefined;
+                const mLocation = cat ? staffLocation(cat, prefs[m.id]) : undefined;
                 const t = cat ? CATEGORY_THEMES[cat.color] : CATEGORY_THEMES.blue;
                 if (!s) return null;
                 return (
@@ -1332,20 +1425,21 @@ export function ShiftManagerClient() {
                     {cat && (
                       <span className={`mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${t.badge}`}>
                         {cat.name}
+                        {mLocation ? ` · ${mLocation.name}` : ""}
                       </span>
                     )}
                     <div className="mt-1 text-base font-extrabold text-slate-800">
                       {s.total}h <span className="text-xs font-normal text-slate-400">/ {s.targetHours}h</span>
                     </div>
                     <div className="mt-1 text-[11px] text-slate-500">
-                      {cat?.rules.shiftHours === 8
+                      {mRules?.shiftHours === 8
                         ? `${s.t1} dim. (T1) · ${s.t2} d.m. (T2)`
                         : `${s.z} zile (12h)`}{" "}
-                      · {cat?.rules.hasNights ? `${s.n}/${s.targetNights} nopți · ` : ""}
+                      · {mRules?.hasNights ? `${s.n}/${s.targetNights} nopți · ` : ""}
                       {s.c} concedii{s.l > 0 ? ` · ${s.l} libere` : ""} · ★ {s.premium}h
                     </div>
-                    {cat?.rules.shiftHours === 8 &&
-                      (s.overtime > 0 || s.recovered > 0 || cat.rules.holidayZOvertime) && (
+                    {mRules?.shiftHours === 8 &&
+                      (s.overtime > 0 || s.recovered > 0 || mRules.holidayZOvertime) && (
                         <div className="mt-1 text-[11px] font-semibold text-teal-700">
                           {(() => {
                             const balance =
@@ -1372,18 +1466,22 @@ export function ShiftManagerClient() {
             </span>
             <div>
               <div className="text-xs font-bold text-slate-900">
-                {activeCategory
-                  ? activeCategory.rules.shiftHours === 8
-                    ? "07:00 — 15:00 (8h)"
-                    : "07:00 — 19:00 (12h)"
-                  : "Reguli distincte pe categorii"}
+                {activeCategory?.locations?.length
+                  ? `${activeCategory.locations.length} puncte de lucru`
+                  : activeCategory
+                    ? activeCategory.rules.shiftHours === 8
+                      ? "07:00 — 15:00 (8h)"
+                      : "07:00 — 19:00 (12h)"
+                    : "Reguli distincte pe categorii"}
               </div>
               <div className="text-[11px] text-slate-500">
-                {activeCategory
-                  ? activeCategory.rules.allowConsecutiveDays
-                    ? "Zile consecutive permise"
-                    : "Zi → Noapte permis (24h)"
-                  : `${categories.length} specialități active în grafic`}
+                {activeCategory?.locations?.length
+                  ? activeCategory.locations.map((l) => l.name).join(" · ")
+                  : activeCategory
+                    ? activeCategory.rules.allowConsecutiveDays
+                      ? "Zile consecutive permise"
+                      : "Zi → Noapte permis (24h)"
+                    : `${categories.length} specialități active în grafic`}
               </div>
             </div>
           </div>
@@ -1394,14 +1492,18 @@ export function ShiftManagerClient() {
             </span>
             <div>
               <div className="text-xs font-bold text-slate-900">
-                {activeCategory && !activeCategory.rules.hasNights
-                  ? "Fără ture de noapte"
-                  : "19:00 — 07:00 (Noapte)"}
+                {activeCategory?.locations?.length
+                  ? "Reguli separate pe punct"
+                  : activeCategory && !activeCategory.rules.hasNights
+                    ? "Fără ture de noapte"
+                    : "19:00 — 07:00 (Noapte)"}
               </div>
               <div className="text-[11px] text-slate-500">
-                {activeCategory && !activeCategory.rules.hasNights
-                  ? "Categoria lucrează exclusiv pe ture de zi"
-                  : "După noapte: 2 zile libere obligatoriu"}
+                {activeCategory?.locations?.length
+                  ? "Acoperire și format pentru fiecare punct de lucru"
+                  : activeCategory && !activeCategory.rules.hasNights
+                    ? "Categoria lucrează exclusiv pe ture de zi"
+                    : "După noapte: 2 zile libere obligatoriu"}
               </div>
             </div>
           </div>
@@ -1449,12 +1551,12 @@ export function ShiftManagerClient() {
             <span className="mr-1 font-bold text-slate-500">Selectare rapidă:</span>
             {(
               [
-                ["cycle", "Ciclic", "Click ciclează Z → N → T1 → T2 → N8 → C → L → R"],
+                ["cycle", "Ciclic", "Click ciclează Z → N → T1 → T2 → T3 → C → L → R"],
                 ["Z", "Z (12h 07–19)", "Tură Zi 12 ore (07:00–19:00)"],
                 ["N", "N (12h 19–07)", "Tură Noapte 12 ore (19:00–07:00)"],
                 ["T1", "T1 (8h 07–15)", "Tură 8 ore Dimineață (07:00–15:00)"],
                 ["T2", "T2 (8h 14–22)", "Tură 8 ore După-masă (14:00–22:00)"],
-                ["N8", "N8 (8h 22–07)", "Tură 8 ore Noapte (22:00–07:00)"],
+                ["T3", "T3 (8h 22–07)", "Tură 8 ore Noapte (22:00–07:00)"],
                 ["C", "C (Concediu)", "Concediu (scade norma)"],
                 ["L", "L (Liber)", "Liber (ocolit la generare)"],
                 ["R", "R (Liber compensator)", "Liber compensator: recuperează ore suplimentare (scade norma cu 8h)"],
@@ -1503,7 +1605,7 @@ export function ShiftManagerClient() {
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-500" /> Noapte 12h (N)
             </span>
             <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-indigo-500" /> Noapte 8h (N8: 22–07)
+              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-indigo-500" /> T3 noapte 8h (22–07)
             </span>
             <span className="flex items-center gap-1.5">
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Concediu (C)
@@ -1562,8 +1664,9 @@ export function ShiftManagerClient() {
               <tbody>
                 {visibleCategories.map((cat) => {
                   const catTheme = CATEGORY_THEMES[cat.color];
-                  const catStaff = staff.filter((m) => m.categoryId === cat.id);
-                  const catVal = validationsByCategory[cat.id];
+                  const catGroups = groups.filter((g) => g.category.id === cat.id);
+                  const catStaffCount = catGroups.reduce((n, g) => n + g.staff.length, 0);
+                  const catRules = catGroups[0]?.rules ?? cat.rules;
 
                   return (
                     <Fragment key={cat.id}>
@@ -1578,11 +1681,13 @@ export function ShiftManagerClient() {
                               <span className={`h-2.5 w-2.5 rounded-full ${catTheme.dot}`} />
                               <span>{cat.name}</span>
                               <span className="font-medium opacity-75">
-                                ({catStaff.length} pers. · {cat.rules.shiftHours}h/tură ·{" "}
-                                {cat.rules.hasNights
-                                  ? `zi ${cat.rules.weekdayDayMin}–${cat.rules.weekdayDayMax}, noapte ${cat.rules.nightMin}–${cat.rules.nightMax}`
-                                  : `doar zi ${cat.rules.weekdayDayMin}–${cat.rules.weekdayDayMax}`}
-                                )
+                                {cat.locations && cat.locations.length > 0
+                                  ? `(${catStaffCount} pers. · ${cat.locations.length} puncte de lucru)`
+                                  : `(${catStaffCount} pers. · ${catRules.shiftHours}h/tură · ${
+                                      catRules.hasNights
+                                        ? `zi ${catRules.weekdayDayMin}–${catRules.weekdayDayMax}, noapte ${catRules.nightMin}–${catRules.nightMax}`
+                                        : `doar zi ${catRules.weekdayDayMin}–${catRules.weekdayDayMax}`
+                                    })`}
                               </span>
                             </div>
                             {activePage === "all" && (
@@ -1598,13 +1703,38 @@ export function ShiftManagerClient() {
                         </td>
                       </tr>
 
+                      {catGroups.map((group) => {
+                        const catStaff = group.staff;
+                        const catVal = validationsByGroup[group.key];
+                        return (
+                          <Fragment key={group.key}>
+                      {group.location && (
+                        <tr>
+                          <td
+                            colSpan={dates.length + 4}
+                            className="border-b border-slate-200 bg-white px-3 py-1.5 text-left"
+                          >
+                            <span className={`text-[11px] font-extrabold ${catTheme.groupText}`}>
+                              ▸ {group.location.name}
+                            </span>{" "}
+                            <span className="text-[11px] font-medium text-slate-500">
+                              ({group.staff.length} pers. · {group.rules.shiftHours}h/tură ·{" "}
+                              {group.rules.hasNights
+                                ? `zi ${group.rules.weekdayDayMin}–${group.rules.weekdayDayMax}, noapte ${group.rules.nightMin}–${group.rules.nightMax}`
+                                : `doar zi ${group.rules.weekdayDayMin}–${group.rules.weekdayDayMax}`}
+                              )
+                            </span>
+                          </td>
+                        </tr>
+                      )}
+
                       {catStaff.length === 0 && (
                         <tr>
                           <td
                             colSpan={dates.length + 4}
                             className="border-b border-slate-100 py-4 text-xs text-slate-400"
                           >
-                            Nicio persoană în categoria „{cat.name}”. Apasă pe „Personal” pentru a adăuga.
+                            Nicio persoană în „{group.label}”. Apasă pe „Personal” pentru a adăuga sau a muta persoane.
                           </td>
                         </tr>
                       )}
@@ -1655,7 +1785,7 @@ export function ShiftManagerClient() {
                                 shift === "N" ? "Noapte 19:00–07:00 (12h)" : "",
                                 shift === "T1" ? "Dimineață 07:00–15:00 (8h)" : "",
                                 shift === "T2" ? "După-masă 14:00–22:00 (8h)" : "",
-                                shift === "N8" ? "Noapte 22:00–07:00 (8h)" : "",
+                                shift === "T3" ? "T3 noapte 22:00–07:00 (8h)" : "",
                                 shift === "L" ? "Liber (zi ocolită la generare)" : "",
                                 shift === "R" ? "Liber compensator (recuperează 8h suplimentare)" : "",
                                 isUnavail ? "Zi indisponibilă" : "",
@@ -1670,7 +1800,7 @@ export function ShiftManagerClient() {
                                     ? "border border-amber-300 bg-amber-100/90 text-amber-900"
                                     : shift === "N"
                                       ? "border border-violet-200 bg-violet-50 text-violet-700"
-                                      : shift === "N8"
+                                      : shift === "T3"
                                         ? "border border-indigo-300 bg-indigo-100 text-indigo-800"
                                         : shift === "C"
                                           ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
@@ -1699,7 +1829,7 @@ export function ShiftManagerClient() {
                                       shift === "N" ||
                                       shift === "T1" ||
                                       shift === "T2" ||
-                                      shift === "N8"
+                                      shift === "T3"
                                     }
                                     onDragStart={() => setDragKey(k)}
                                     onClick={() => handleCellClick(member, i)}
@@ -1726,7 +1856,7 @@ export function ShiftManagerClient() {
                               </div>
                             </td>
                             <td className="border-b border-r border-slate-100 bg-slate-50/60 px-1.5 font-bold">
-                              {cat.rules.hasNights ? (
+                              {group.rules.hasNights ? (
                                 <span
                                   className={
                                     s && s.n !== s.targetNights ? "text-rose-600" : "text-slate-700"
@@ -1749,28 +1879,28 @@ export function ShiftManagerClient() {
                       {catVal && (
                         <tr>
                           <th className="sticky left-0 z-10 border-b-2 border-r border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-[10px] font-bold text-slate-600">
-                            Acoperire {cat.name.split(" ")[0]} (☀
-                            {cat.rules.shiftHours === 8 &&
-                            (cat.rules.weekdayAfternoonMax > 0 ||
-                              cat.rules.weekendAfternoonMax > 0)
+                            Acoperire {group.location ? group.location.name : cat.name.split(" ")[0]} (☀
+                            {group.rules.shiftHours === 8 &&
+                            (group.rules.weekdayAfternoonMax > 0 ||
+                              group.rules.weekendAfternoonMax > 0)
                               ? " / ⛅"
                               : ""}
-                            {cat.rules.hasNights ? " / ☾" : ""})
+                            {group.rules.hasNights ? " / ☾" : ""})
                           </th>
                           {catVal.dayCoverage.map((cov) => {
                             const showT2 =
-                              cat.rules.shiftHours === 8 &&
-                              (cat.rules.weekdayAfternoonMax > 0 ||
-                                cat.rules.weekendAfternoonMax > 0);
+                              group.rules.shiftHours === 8 &&
+                              (group.rules.weekdayAfternoonMax > 0 ||
+                                group.rules.weekendAfternoonMax > 0);
                             return (
                               <td
                                 key={cov.dayIndex}
-                                title={`${cat.name} · Ziua ${cov.dayIndex + 1}: ${cov.d} ${
-                                  cat.rules.shiftHours === 8 ? "T1" : "Z"
+                                title={`${group.label} · Ziua ${cov.dayIndex + 1}: ${cov.d} ${
+                                  group.rules.shiftHours === 8 ? "T1" : "Z"
                                 } (${cov.minD}–${cov.maxD})${
                                   showT2 ? `, ${cov.t2} T2 (${cov.minT2}–${cov.maxT2})` : ""
                                 }${
-                                  cat.rules.hasNights
+                                  group.rules.hasNights
                                     ? `, ${cov.n} N (${cov.minN}–${cov.maxN})`
                                     : ""
                                 }`}
@@ -1796,7 +1926,7 @@ export function ShiftManagerClient() {
                                     ⛅{cov.t2}
                                   </span>
                                 )}
-                                {cat.rules.hasNights && (
+                                {group.rules.hasNights && (
                                   <span
                                     className={`mt-0.5 block rounded text-[10px] font-bold ${
                                       cov.nightOk
@@ -1823,6 +1953,9 @@ export function ShiftManagerClient() {
                           </td>
                         </tr>
                       )}
+                          </Fragment>
+                        );
+                      })}
                     </Fragment>
                   );
                 })}

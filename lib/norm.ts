@@ -1,5 +1,13 @@
 import { isWorkday } from "./holidays.ts";
-import { shiftKey, type Preference, type Rules, type Schedule } from "./types.ts";
+import { personPattern } from "./rotation.ts";
+import {
+  shiftKey,
+  type Preference,
+  type Preferences,
+  type Rules,
+  type Schedule,
+  type StaffMember,
+} from "./types.ts";
 
 export interface PersonNorm {
   workingDays: number;
@@ -76,5 +84,31 @@ export function computePersonNorm(
     targetHours,
     targetNights,
     dayTarget,
+  };
+}
+
+/**
+ * Dacă acoperirea cere cel puțin `nightMin` persoane în fiecare noapte, ținta de nopți pe
+ * persoană crește cât e nevoie pentru ca echipa (cei care pot face nopți) să acopere toată luna.
+ */
+export function withNightCapacity(
+  rules: Rules,
+  staff: StaffMember[],
+  prefs: Preferences,
+  daysInMonth: number,
+): Rules {
+  if (!rules.hasNights || rules.nightMin <= 0) return rules;
+  const eligible = staff.filter((m) => {
+    const ps = prefs[m.id]?.preferredShift ?? "any";
+    if (ps === "Z" || ps === "T1" || ps === "T2" || ps === "T1T2") return false;
+    return personPattern(rules, ps) === null;
+  });
+  if (eligible.length === 0) return rules;
+  const perPerson = Math.ceil((daysInMonth * rules.nightMin) / eligible.length);
+  if (perPerson <= rules.monthlyNights) return rules;
+  return {
+    ...rules,
+    monthlyNights: perPerson,
+    weeklyNights: Math.max(rules.weeklyNights, Math.ceil(perPerson / 4)),
   };
 }

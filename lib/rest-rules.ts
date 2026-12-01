@@ -5,17 +5,17 @@ export interface RestRuleOptions {
   allowConsecutiveDays?: boolean;
   /** Excepție: după N (12h) doar ziua i+1 e obligatoriu liberă; i+2 poate avea tură. */
   allowShortNightRest?: boolean;
-  /** Rotația de noapte (N8): nopți una după alta în aceeași săptămână; tura de zi rămâne interzisă. */
+  /** Rotația de noapte (T3): nopți una după alta în aceeași săptămână; tura de zi rămâne interzisă. */
   allowConsecutiveNights?: boolean;
 }
 
-export function isWorkShift(shift: string | undefined): shift is "Z" | "N" | "T1" | "T2" | "N8" {
-  return shift === "Z" || shift === "N" || shift === "T1" || shift === "T2" || shift === "N8";
+export function isWorkShift(shift: string | undefined): shift is "Z" | "N" | "T1" | "T2" | "T3" {
+  return shift === "Z" || shift === "N" || shift === "T1" || shift === "T2" || shift === "T3";
 }
 
 export function shiftDurationHours(shift: string | undefined): number {
   if (shift === "Z" || shift === "N") return 12;
-  if (shift === "T1" || shift === "T2" || shift === "N8") return 8;
+  if (shift === "T1" || shift === "T2" || shift === "T3") return 8;
   return 0;
 }
 
@@ -25,7 +25,7 @@ export function shiftDurationHours(shift: string | undefined): number {
  * - N (19-07, 12h): days i+1 and i+2 must have no working shift (v1.1 rule)
  * - T1 (07-15, 8h): consecutive T1 allowed; cannot follow T2 (14-22, only 9h rest)
  * - T2 (14-22, 8h): cannot be followed by T1 or Z next morning (only 9h rest)
- * - N8 (22-07, 8h): day i+1 must have no working shift (ends 07:00 next morning)
+ * - T3 (22-07, 8h): day i+1 must have no working shift (ends 07:00 next morning)
  * - C (concediu) and L (liber) are always rest days.
  */
 export function restConflicts(
@@ -60,14 +60,14 @@ export function restConflicts(
     }
   }
 
-  // 8h Night (N8: 22:00-07:00): next day (i+1) must be free of work shifts
-  if (read(index - 1) === "N8" && !(options.allowConsecutiveNights && shift === "N8")) {
+  // 8h Night (T3: 22:00-07:00): next day (i+1) must be free of work shifts
+  if (read(index - 1) === "T3" && !(options.allowConsecutiveNights && shift === "T3")) {
     conflicts.add(index - 1);
   }
   if (
-    shift === "N8" &&
+    shift === "T3" &&
     isWorkShift(read(index + 1)) &&
-    !(options.allowConsecutiveNights && read(index + 1) === "N8")
+    !(options.allowConsecutiveNights && read(index + 1) === "T3")
   ) {
     conflicts.add(index + 1);
   }

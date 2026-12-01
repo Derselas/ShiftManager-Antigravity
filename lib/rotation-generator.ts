@@ -1,19 +1,98 @@
 import { holidayMapWithNextYear, isWorkday, monthDays } from "./holidays.ts";
-import { effectivePersonShiftHours } from "./norm.ts";
 import { HOLIDAY_Z_HOURS } from "./overtime.ts";
 import { restConflicts, staffShiftReader } from "./rest-rules.ts";
 import {
   absoluteDay,
   absoluteWeek,
-  personRotationKinds,
+  personPattern,
   positiveMod,
   rotationMode,
+  type PersonPattern,
 } from "./rotation.ts";
 import { shiftKey, type Preferences, type Rules, type Schedule, type StaffMember } from "./types.ts";
 
+/** Reguli de repaus pentru modelele fixe: Z consecutive (Z Z) și nopți consecutive (T3). */
+export const PATTERN_REST_OPTIONS = {
+  allowConsecutiveDays: true,
+  allowConsecutiveNights: true,
+} as const;
+
+export interface PatternPlacement {
+  year: number;
+  month: number;
+  staff: StaffMember[];
+  prefs: Preferences;
+  rules: Rules;
+  previous: Schedule;
+  following: Schedule;
+  /** Programul în construcție; modelele se scriu aici. */
+  out: Schedule;
+}
+
+/** Modelul fiecărei persoane (null = fără model fix). */
+export function personPatterns(
+  staff: StaffMember[],
+  prefs: Preferences,
+  rules: Rules,
+): (PersonPattern | null)[] {
+  return staff.map((m) => personPattern(rules, prefs[m.id]?.preferredShift ?? "any"));
+}
+
 /**
- * Generator pentru rotația strictă (vezi `rotation.ts`). Programul depinde doar de calendar și de
- * poziția persoanei în listă, deci ciclul continuă de la o lună la alta fără întrerupere.
+ * Pune în program modelele fixe (Z Z liber liber, blocuri T1/T2/T3) pentru persoanele indicate.
+ * Programul depinde doar de calendar și de poziția persoanei, deci ciclul continuă între luni.
+ */
+export function placePatterns(ctx: PatternPlacement, people: number[]): void {
+  const { year, month, staff, prefs, rules, previous, following, out } = ctx;
+  const dates = monthDays(year, month);
+  const previousDays = new Date(year, month, 0).getDate();
+  const holidays = holidayMapWithNextYear(year);
+  const workdays = dates.map((d) => isWorkday(d, holidays));
+  const patterns = personPatterns(staff, prefs, rules);
+  const restOpts = { shiftHours: rules.shiftHours, ...PATTERN_REST_OPTIONS };
+  const read = (p: number) =>
+    staffShiftReader(out, previous, following, staff[p].id, dates.length, previousDays);
+  const free = (p: number, di: number) =>
+    !out[shiftKey(staff[p].id, di)] && !prefs[staff[p].id]?.unavailable.includes(di + 1);
+
+  // Decalarea grupelor: fiecare model are propriul contor, deci persoanele se împart echilibrat.
+  const counters = new Map<string, number>();
+  const phase = new Map<number, number>();
+  for (const p of people) {
+    const pattern = patterns[p];
+    if (!pattern) continue;
+    const key = pattern.type === "weekly" ? `w:${pattern.kinds.join(",")}` : "zz";
+    const seen = counters.get(key) ?? 0;
+    counters.set(key, seen + 1);
+    // Z Z liber liber: persoanele se decalează cu 2 zile (faze 0, 2, 1, 3), astfel încât două
+    // persoane acoperă exact fiecare zi, iar patru persoane acoperă câte două pe zi.
+    phase.set(p, key === "zz" ? [0, 2, 1, 3][seen % 4] : seen);
+  }
+
+  for (const p of people) {
+    const pattern = patterns[p];
+    if (!pattern) continue;
+    const offset = phase.get(p) ?? 0;
+    dates.forEach((date, di) => {
+      if (!free(p, di)) return;
+      if (pattern.type === "twoOnTwoOff") {
+        if (positiveMod(absoluteDay(date) + offset, 4) >= 2) return;
+        if (restConflicts(read(p), di, "Z", restOpts).length > 0) return;
+        out[shiftKey(staff[p].id, di)] = "Z";
+        return;
+      }
+      if (!workdays[di]) return;
+      const kinds = pattern.kinds;
+      const shift = kinds[positiveMod(absoluteWeek(date) + offset, kinds.length)];
+      if (restConflicts(read(p), di, shift, restOpts).length > 0) return;
+      out[shiftKey(staff[p].id, di)] = shift;
+    });
+  }
+}
+
+/**
+ * Generator pentru categoriile cu rotație strictă: toate persoanele urmează un model, iar
+ * weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar, în rotație echitabilă.
  */
 export function generateRotationSchedule(
   year: number,
@@ -26,75 +105,38 @@ export function generateRotationSchedule(
   following: Schedule,
   holidayHistory: Record<string, number>,
 ): Schedule {
-  const mode = rotationMode(rules);
   const out: Schedule = { ...pinnedOffDays };
-  if (!mode || staff.length === 0) return out;
+  if (!rotationMode(rules) || staff.length === 0) return out;
 
+  const ctx: PatternPlacement = { year, month, staff, prefs, rules, previous, following, out };
+  placePatterns(
+    ctx,
+    staff.map((_, p) => p),
+  );
+
+  // Weekenduri și sărbători: Z (12h) suplimentar pentru persoanele cu model săptămânal.
+  if (rotationMode(rules) !== "weekly") return out;
   const dates = monthDays(year, month);
   const previousDays = new Date(year, month, 0).getDate();
   const holidays = holidayMapWithNextYear(year);
-  const workdays = dates.map((d) => isWorkday(d, holidays));
-  const restOpts = {
-    shiftHours: rules.shiftHours,
-    allowConsecutiveDays: true,
-    allowConsecutiveNights: true,
-  };
+  const patterns = personPatterns(staff, prefs, rules);
+  const restOpts = { shiftHours: rules.shiftHours, ...PATTERN_REST_OPTIONS };
   const read = (p: number) =>
     staffShiftReader(out, previous, following, staff[p].id, dates.length, previousDays);
-  const unavailable = (p: number, di: number) =>
-    Boolean(prefs[staff[p].id]?.unavailable.includes(di + 1));
-  const free = (p: number, di: number) => !out[shiftKey(staff[p].id, di)] && !unavailable(p, di);
-
-  if (mode === "twoOnTwoOff") {
-    staff.forEach((member, p) => {
-      const phase = p % 4;
-      dates.forEach((date, di) => {
-        if (positiveMod(absoluteDay(date) + phase, 4) >= 2) return;
-        if (!free(p, di)) return;
-        if (restConflicts(read(p), di, "Z", restOpts).length > 0) return;
-        out[shiftKey(member.id, di)] = "Z";
-      });
-    });
-    return out;
-  }
-
-  // Rotație săptămânală (8h): grupe decalate, pe zile lucrătoare.
-  const eligible: number[] = [];
-  const phases = new Map<number, number>();
-  const groupCounters = new Map<number, number>();
-  staff.forEach((member, p) => {
-    if (effectivePersonShiftHours(rules, prefs[member.id]) !== 8) return;
-    eligible.push(p);
-    const kinds = personRotationKinds(rules, prefs[member.id]?.preferredShift ?? "any");
-    if (kinds.length === 0) return;
-    const seen = groupCounters.get(kinds.length) ?? 0;
-    groupCounters.set(kinds.length, seen + 1);
-    phases.set(p, seen);
-  });
-
-  dates.forEach((date, di) => {
-    if (!workdays[di]) return;
-    const week = absoluteWeek(date);
-    for (const p of eligible) {
-      const kinds = personRotationKinds(rules, prefs[staff[p].id]?.preferredShift ?? "any");
-      if (kinds.length === 0 || !free(p, di)) continue;
-      const shift = kinds[positiveMod(week + (phases.get(p) ?? 0), kinds.length)];
-      if (restConflicts(read(p), di, shift, restOpts).length > 0) continue;
-      out[shiftKey(staff[p].id, di)] = shift;
-    }
-  });
-
-  // Weekenduri și sărbători: tură Z (12h) suplimentară, în rotație echitabilă între persoane.
+  const eligible = staff
+    .map((_, p) => p)
+    .filter((p) => patterns[p]?.type === "weekly");
   const count = staff.map(() => 0);
   const needed = Math.max(0, rules.weekendDayMin);
-  dates.forEach((_, di) => {
-    if (workdays[di]) return;
-    for (let slot = 0; slot < needed; slot++) {
+  dates.forEach((date, di) => {
+    if (isWorkday(date, holidays)) return;
+    const already = staff.filter((m) => out[shiftKey(m.id, di)] === "Z").length;
+    for (let slot = already; slot < needed; slot++) {
       const candidates = eligible
         .filter(
           (p) =>
-            personRotationKinds(rules, prefs[staff[p].id]?.preferredShift ?? "any").length > 0 &&
-            free(p, di) &&
+            !out[shiftKey(staff[p].id, di)] &&
+            !prefs[staff[p].id]?.unavailable.includes(di + 1) &&
             restConflicts(read(p), di, "Z", restOpts).length === 0,
         )
         .sort(
