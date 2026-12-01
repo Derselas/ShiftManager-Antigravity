@@ -15,6 +15,7 @@ import {
   ensureMigratedStorage,
   exportFullBackup,
   loadMonthData,
+  normalizeStaffList,
   parseBackupJson,
 } from "../lib/storage.ts";
 import {
@@ -308,4 +309,31 @@ test("ICS export: shifts, overnight end date, leave as all-day, stable UIDs, esc
     assert.ok(new TextEncoder().encode(line).length <= 75, `linie prea lungă: ${line}`);
   }
   assert.equal(icsFileName("Ștefan Ionescu", 2026, 11), "Ture-Stefan-Ionescu-2026-12.ics");
+});
+
+test("default staff use generic names; legacy default names migrate, custom names stay", () => {
+  assert.deepEqual(
+    DEFAULT_STAFF.map((m) => m.name),
+    [
+      ...Array.from({ length: 8 }, (_, i) => `Asistent ${i + 1}`),
+      "Infirmier 1",
+      "Infirmier 2",
+      "Infirmier 3",
+      "Brancardier 1",
+      "Brancardier 2",
+      ...Array.from({ length: 5 }, (_, i) => `Îngrijitoare de curățenie ${i + 1}`),
+    ],
+  );
+  const stored = [
+    { id: "staff-1", name: "Camelia", categoryId: "cat-asistenti" },
+    { id: "staff-2", name: "Nume schimbat de utilizator", categoryId: "cat-asistenti" },
+    { id: "staff-inf-4", name: "Marius P.", categoryId: "cat-infirmiere" },
+    { id: "staff-ing-3", name: "Mariana V.", categoryId: "cat-ingrijitoare" },
+    { id: "custom-1", name: "Camelia", categoryId: "cat-asistenti" },
+  ];
+  const result = normalizeStaffList(stored);
+  assert.deepEqual(
+    result.map((m) => m.name),
+    ["Asistent 1", "Nume schimbat de utilizator", "Brancardier 1", "Îngrijitoare de curățenie 3", "Camelia"],
+  );
 });
