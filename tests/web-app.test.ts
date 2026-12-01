@@ -10,6 +10,8 @@ import {
   previousMonthPremium,
 } from "../lib/holidays.ts";
 import { buildShiftIcs, icsFileName } from "../lib/ics.ts";
+import { computePersonNorm } from "../lib/norm.ts";
+import { holidayDayIndexes, monthOvertime } from "../lib/overtime.ts";
 import { restConflicts, shortNightRestDays, staffShiftReader } from "../lib/rest-rules.ts";
 import {
   ensureMigratedStorage,
@@ -22,6 +24,7 @@ import {
   DEFAULT_CATEGORIES,
   DEFAULT_STAFF,
   RULES_8H_THREE_SHIFTS,
+  RULES_8H_TWO_SHIFTS,
   shiftKey,
 } from "../lib/types.ts";
 import { validateSchedule } from "../lib/validator.ts";
@@ -336,4 +339,89 @@ test("default staff use generic names; legacy default names migrate, custom name
     result.map((m) => m.name),
     ["Asistent 1", "Nume schimbat de utilizator", "Brancardier 1", "Îngrijitoare de curățenie 3", "Camelia"],
   );
+});
+
+test("8h two-shift format (T1 + T2, no nights) generates only T1/T2 and fills the norm", () => {
+  const staff = DEFAULT_STAFF.slice(0, 5);
+  for (const month of [0, 3, 11]) {
+    const schedule = generateSchedule(2026, month, {}, staff, {}, RULES_8H_TWO_SHIFTS);
+    const kinds = new Set(Object.values(schedule));
+    assert.deepEqual([...kinds].sort(), ["T1", "T2"]);
+    const validation = validateSchedule(2026, month, schedule, staff, {}, RULES_8H_TWO_SHIFTS);
+    for (const m of staff) assert.equal(validation.stats[m.id].diff, 0);
+    assert.ok(!validation.warnings.some((w) => w.includes("repaus")));
+  }
+});
+
+test("holiday Z overtime: legal holidays covered by Z (12h) in rotation, outside the norm", () => {
+  const staff = DEFAULT_STAFF.slice(0, 6);
+  const rules = { ...RULES_8H_TWO_SHIFTS, holidayZOvertime: true };
+  const holidays = holidayDayIndexes(2026, 11); // 1, 25, 26 decembrie
+  assert.deepEqual(holidays, [0, 24, 25]);
+
+  const schedule = generateSchedule(2026, 11, {}, staff, {}, rules);
+  const holidayWorkers: string[] = [];
+  for (const di of holidays) {
+    const zWorkers = staff.filter((m) => schedule[shiftKey(m.id, di)] === "Z");
+    assert.equal(zWorkers.length, 1, `o singură tură Z în ziua ${di + 1}`);
+    holidayWorkers.push(zWorkers[0].id);
+    for (const m of staff) {
+      assert.ok(!["T1", "T2"].includes(schedule[shiftKey(m.id, di)]), "fără T1/T2 în sărbători");
+    }
+  }
+  assert.equal(new Set(holidayWorkers).size, 3, "rotație: persoane diferite");
+
+  const validation = validateSchedule(2026, 11, schedule, staff, {}, rules);
+  for (const m of staff) {
+    const worked = holidayWorkers.includes(m.id);
+    assert.equal(validation.stats[m.id].overtime, worked ? 12 : 0);
+    assert.equal(validation.stats[m.id].diff, 0, "orele suplimentare nu consumă norma");
+  }
+  assert.ok(!validation.warnings.some((w) => w.includes("tura de după-masă")));
+
+  // Fără opțiune, personalul 8h nu primește Z.
+  const off = generateSchedule(2026, 11, {}, staff, {}, RULES_8H_TWO_SHIFTS);
+  assert.ok(!Object.values(off).includes("Z"));
+});
+
+test("holiday Z rotation respects history: who earned more before is scheduled later", () => {
+  const staff = DEFAULT_STAFF.slice(0, 4);
+  const rules = { ...RULES_8H_TWO_SHIFTS, holidayZOvertime: true };
+  const history = { [staff[0].id]: 48, [staff[1].id]: 24, [staff[2].id]: 0, [staff[3].id]: 0 };
+  const schedule = generateSchedule(2026, 11, {}, staff, {}, rules, {}, {}, history);
+  const first = staff.find((m) => schedule[shiftKey(m.id, 0)] === "Z");
+  assert.ok(first && first.id !== staff[0].id, "cel cu cele mai multe ore anterioare nu e primul");
+  assert.equal(schedule[shiftKey(staff[0].id, 0)], undefined);
+});
+
+test("R (compensatory day off) lowers the norm like leave, is kept by regeneration and tracked", () => {
+  const staff = DEFAULT_STAFF.slice(0, 5);
+  const rules = RULES_8H_TWO_SHIFTS;
+  const pinnedR = { [shiftKey(staff[0].id, 2)]: "R" } as const; // 3 dec 2026 (joi, zi lucrătoare)
+  const dates = monthDays(2026, 11);
+  const holidays = holidayMapWithNextYear(2026);
+  const base = computePersonNorm(dates, holidays, {}, staff[0].id, rules);
+  const withR = computePersonNorm(dates, holidays, { ...pinnedR }, staff[0].id, rules);
+  assert.equal(base.targetHours - withR.targetHours, 8);
+
+  const schedule = generateForCategories(
+    2026,
+    11,
+    { ...pinnedR },
+    [{ id: "c", name: "X", color: "blue", rules: { ...rules } }],
+    staff.map((m) => ({ ...m, categoryId: "c" })),
+    {},
+  );
+  assert.equal(schedule[shiftKey(staff[0].id, 2)], "R");
+  const validation = validateSchedule(2026, 11, schedule, staff, {}, rules);
+  assert.equal(validation.stats[staff[0].id].r, 1);
+  assert.equal(validation.stats[staff[0].id].recovered, 8);
+  assert.equal(validation.stats[staff[0].id].diff, 0);
+
+  // Ianuarie 2026: 1 ian = sărbătoare (Z → 12h câștigate); R luni 5 ian recuperează 8h;
+  // R sâmbătă 3 ian și R în sărbătoarea de 6 ian nu recuperează nimic (nu sunt zile lucrătoare).
+  assert.deepEqual(monthOvertime({ "p:0": "Z", "p:2": "R", "p:4": "R", "p:5": "R" }, "p", 2026, 0), {
+    earned: 12,
+    recovered: 8,
+  });
 });

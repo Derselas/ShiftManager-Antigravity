@@ -1,6 +1,7 @@
 import {
   carryInPremium,
   holidayMapWithNextYear,
+  iso,
   isWorkday,
   lookupPremiumHours,
   monthDays,
@@ -9,6 +10,7 @@ import {
   weekKey,
 } from "./holidays.ts";
 import { computePersonNorm, countMonthWorkingDays } from "./norm.ts";
+import { monthOvertime } from "./overtime.ts";
 import {
   isWorkShift,
   restConflicts,
@@ -70,6 +72,7 @@ export function validateSchedule(
     let n8 = 0;
     let c = 0;
     let l = 0;
+    let r = 0;
     let total = 0;
     let premium = carryInPremium(previous, member.id, year, month);
 
@@ -82,6 +85,7 @@ export function validateSchedule(
       if (s === "N8") n8++;
       if (s === "C") c++;
       if (s === "L") l++;
+      if (s === "R") r++;
       total += shiftDurationHours(s);
       premium += lookupPremiumHours(premiumTable, i, s);
     }
@@ -97,7 +101,12 @@ export function validateSchedule(
       memberPref,
     );
     const totalNights = n + n8;
-    const diff = total - norm.targetHours;
+    // Z lucrat în sărbători legale (format 8h) = ore suplimentare, în afara normei.
+    const overtimeInfo =
+      norm.shiftHours === 8 && rules.shiftHours === 8
+        ? monthOvertime(schedule, member.id, year, month)
+        : { earned: 0, recovered: 0 };
+    const diff = total - overtimeInfo.earned - norm.targetHours;
     stats[member.id] = {
       z,
       t1,
@@ -106,6 +115,9 @@ export function validateSchedule(
       n8,
       c,
       l,
+      r,
+      overtime: overtimeInfo.earned,
+      recovered: overtimeInfo.recovered,
       workingLeaveDays: norm.workingLeaveDays,
       premium: Math.round(premium * 100) / 100,
       total,
@@ -215,8 +227,11 @@ export function validateSchedule(
     }
     const minD = wd ? rules.weekdayDayMin : rules.weekendDayMin;
     const maxD = wd ? rules.weekdayDayMax : rules.weekendDayMax;
-    const minT2 = hasAfternoon ? (wd ? rules.weekdayAfternoonMin : rules.weekendAfternoonMin) : 0;
-    const maxT2 = hasAfternoon ? (wd ? rules.weekdayAfternoonMax : rules.weekendAfternoonMax) : 0;
+    // Sărbători legale acoperite cu Z (12h): nu se cere tură de după-masă.
+    const holidayZDay =
+      Boolean(rules.holidayZOvertime) && is8h && Boolean(holidays[iso(date.getFullYear(), date.getMonth(), date.getDate())]);
+    const minT2 = hasAfternoon && !holidayZDay ? (wd ? rules.weekdayAfternoonMin : rules.weekendAfternoonMin) : 0;
+    const maxT2 = hasAfternoon && !holidayZDay ? (wd ? rules.weekdayAfternoonMax : rules.weekendAfternoonMax) : 0;
     const dayOk = d >= minD && d <= maxD;
     const afternoonOk = !hasAfternoon || (t2 >= minT2 && t2 <= maxT2);
     const nightOk = !rules.hasNights ? n === 0 : n >= rules.nightMin && n <= rules.nightMax;

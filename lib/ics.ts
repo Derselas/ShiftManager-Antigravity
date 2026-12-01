@@ -100,14 +100,14 @@ export function buildShiftIcs(options: IcsOptions): { text: string; eventCount: 
     const next = new Date(year, month, i + 2);
     const uid = `shiftmanager-${staffId}-${year}-${pad(month + 1)}-${pad(i + 1)}@shiftmanager`;
 
-    if (shift === "C") {
+    if (shift === "C" || shift === "R") {
       lines.push(
         "BEGIN:VEVENT",
         `UID:${uid}`,
         `DTSTAMP:${stamp}`,
         `DTSTART;VALUE=DATE:${dateStamp(day)}`,
         `DTEND;VALUE=DATE:${dateStamp(next)}`,
-        `SUMMARY:${escapeText("Concediu")}`,
+        `SUMMARY:${escapeText(shift === "R" ? "Liber compensator" : "Concediu")}`,
         "TRANSP:TRANSPARENT",
         "END:VEVENT",
       );

@@ -6,6 +6,7 @@ import {
   RULES_12H_FULL,
   RULES_8H_DAY_ONLY,
   RULES_8H_THREE_SHIFTS,
+  RULES_8H_TWO_SHIFTS,
   type CategoryColor,
   type Rules,
   type StaffCategory,
@@ -19,7 +20,7 @@ interface CategoryModalProps {
   onClose: () => void;
 }
 
-type PresetId = "12h-full" | "8h-three" | "8h-day" | "12h-day";
+type PresetId = "12h-full" | "8h-three" | "8h-two" | "8h-day" | "12h-day";
 
 const PRESETS: { id: PresetId; title: string; desc: string; rules: Rules }[] = [
   {
@@ -33,6 +34,12 @@ const PRESETS: { id: PresetId; title: string; desc: string; rules: Rules }[] = [
     title: "Ture 8h în 3 schimburi (T1 + T2 + N)",
     desc: "Dimineață 07–15 (T1), După-masă 14–22 (T2), Noapte 22–07 (N8)",
     rules: { ...RULES_8H_THREE_SHIFTS },
+  },
+  {
+    id: "8h-two",
+    title: "Ture 8h în 2 schimburi (T1 + T2, fără nopți)",
+    desc: "Dimineață 07–15 (T1) și După-masă 14–22 (T2), zile consecutive permise",
+    rules: { ...RULES_8H_TWO_SHIFTS },
   },
   {
     id: "8h-day",
@@ -66,9 +73,11 @@ export function CategoryModal({
   const [color, setColor] = useState<CategoryColor>(initial?.color ?? "blue");
   const initialPreset: PresetId = initial
     ? initial.rules.shiftHours === 8
-      ? initial.rules.hasNights || initial.rules.weekdayAfternoonMax > 0
+      ? initial.rules.hasNights
         ? "8h-three"
-        : "8h-day"
+        : initial.rules.weekdayAfternoonMax > 0 || initial.rules.weekendAfternoonMax > 0
+          ? "8h-two"
+          : "8h-day"
       : initial.rules.hasNights
         ? "12h-full"
         : "12h-day"
@@ -79,6 +88,8 @@ export function CategoryModal({
     Boolean(initial?.rules.allowShortNightRest),
   );
   const supportsShortRest = preset === "12h-full";
+  const supports8hHoliday = preset === "8h-three" || preset === "8h-two" || preset === "8h-day";
+  const [holidayZ, setHolidayZ] = useState<boolean>(Boolean(initial?.rules.holidayZOvertime));
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -93,7 +104,11 @@ export function CategoryModal({
       id: initial?.id,
       name: trimmed,
       color,
-      rules: { ...chosenRules, allowShortNightRest: supportsShortRest && allowShortRest },
+      rules: {
+        ...chosenRules,
+        allowShortNightRest: supportsShortRest && allowShortRest,
+        holidayZOvertime: supports8hHoliday && holidayZ,
+      },
     });
     onClose();
   };
@@ -208,6 +223,26 @@ export function CategoryModal({
                     <div className="text-[11px] text-slate-500">
                       Doar pentru completarea normei: o tură în a doua zi după noapte (1 zi liberă
                       în loc de 2), maxim o dată pe lună pentru fiecare persoană.
+                    </div>
+                  </div>
+                </label>
+              )}
+              {supports8hHoliday && (
+                <label className="mt-2 flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 p-2.5 hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={holidayZ}
+                    onChange={(e) => setHolidayZ(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-blue-600"
+                  />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Lucrează în sărbători legale pe Z (12h), în rotație
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Sărbătorile legale se acoperă cu tură Z de 12h, pe rând între persoane. Orele
+                      sunt suplimentare (nu consumă norma) și se recuperează cu zile de liber
+                      compensator (R), în luna curentă sau în lunile următoare.
                     </div>
                   </div>
                 </label>
