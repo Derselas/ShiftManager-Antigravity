@@ -33,4 +33,4 @@ writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
 const versionTs = `export const APP_VERSION = "${nextVersion}";\nexport const APP_AUTHOR = "Negrea Danut";\n`;
 writeFileSync(versionFilePath, versionTs, "utf8");
 
-console.log(`ShiftManager Web: versiune actualizată ${current} -> ${nextVersion}`);
+console.log(`ShiftPulse: versiune actualizată ${current} -> ${nextVersion}`);

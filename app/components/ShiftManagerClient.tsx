@@ -333,7 +333,7 @@ export function ShiftManagerClient() {
       versions,
     });
     downloadFile(
-      `ShiftManager-backup-${year}-${String(month + 1).padStart(2, "0")}.json`,
+      `ShiftPulse-backup-${year}-${String(month + 1).padStart(2, "0")}.json`,
       JSON.stringify(backup, null, 2),
       "application/json",
     );
@@ -663,7 +663,7 @@ export function ShiftManagerClient() {
       } catch {
         setDialog({
           title: "Import eșuat",
-          message: "Fișierul selectat nu este o copie ShiftManager validă (v2, v3 sau v4).",
+          message: "Fișierul selectat nu este o copie ShiftPulse validă (v2, v3 sau v4).",
           infoOnly: true,
         });
       }
@@ -712,12 +712,17 @@ export function ShiftManagerClient() {
       <header className="no-print sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between px-4 sm:px-8">
           <div className="flex items-center gap-3">
-            <div className="grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-blue-500 to-indigo-700 text-lg font-black text-white shadow-md shadow-blue-600/25">
-              SM
-            </div>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/logo.png`}
+              alt="ShiftPulse"
+              width={40}
+              height={40}
+              className="h-10 w-10 rounded-xl shadow-md shadow-blue-600/25"
+            />
             <div>
               <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
-                Shift<span className="text-blue-600">Manager</span>{" "}
+                Shift<span className="text-blue-600">Pulse</span>{" "}
                 <span className="ml-1 rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-700">
                   Web · Multi-Categorii
                 </span>
