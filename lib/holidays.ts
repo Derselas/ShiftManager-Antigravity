@@ -1,4 +1,4 @@
-import type { Shift } from "./types.ts";
+import { shiftKey, type Schedule, type Shift } from "./types.ts";
 
 export const MONTHS = [
   "Ianuarie",
@@ -102,13 +102,33 @@ export function isWorkday(date: Date, holidays: Record<string, string>): boolean
  * Exact minute-level calculation of weekend/holiday hours for a single shift.
  * For repeated lookups in a month, prefer `buildPremiumTable`.
  */
+export interface PremiumSplit {
+  /** Ore de weekend/sărbătoare în ziua în care începe tura. */
+  before: number;
+  /** Ore de weekend/sărbătoare după miezul nopții (ziua următoare). */
+  after: number;
+}
+
 export function computePremiumHours(
   date: Date,
   shift: Shift | undefined,
   holidays: Record<string, string>,
 ): number {
+  const { before, after } = computePremiumSplit(date, shift, holidays);
+  return Math.round((before + after) * 100) / 100;
+}
+
+/**
+ * Ca `computePremiumHours`, dar separă orele din ziua începerii turei de cele de după
+ * miezul nopții (ziua următoare), pentru a le număra în luna corectă.
+ */
+export function computePremiumSplit(
+  date: Date,
+  shift: Shift | undefined,
+  holidays: Record<string, string>,
+): PremiumSplit {
   if (shift !== "Z" && shift !== "N" && shift !== "T1" && shift !== "T2" && shift !== "N8") {
-    return 0;
+    return { before: 0, after: 0 };
   }
   const start = new Date(date);
   let startHour = 7;
@@ -131,12 +151,19 @@ export function computePremiumHours(
     totalMinutes = 480;
   }
   start.setHours(startHour, 0, 0, 0);
-  let minutes = 0;
+  let beforeMinutes = 0;
+  let afterMinutes = 0;
+  const startDay = start.getDate();
   for (let i = 0; i < totalMinutes; i++) {
     const x = new Date(start.getTime() + i * 60000 + 30000);
-    if (isSpecialMoment(x, holidays)) minutes++;
+    if (!isSpecialMoment(x, holidays)) continue;
+    if (x.getDate() === startDay) beforeMinutes++;
+    else afterMinutes++;
   }
-  return Math.round((minutes / 60) * 100) / 100;
+  return {
+    before: Math.round((beforeMinutes / 60) * 100) / 100,
+    after: Math.round((afterMinutes / 60) * 100) / 100,
+  };
 }
 
 export interface PremiumTable {
@@ -150,18 +177,79 @@ export interface PremiumTable {
 /**
  * Precomputes exact premium hours once per month so generator
  * sorting and fairness swap loops run in O(1).
+ *
+ * Orele se numără după data calendaristică: pentru o noapte care începe în ultima zi a
+ * lunii, tabelul conține doar orele din acea zi; orele de după miezul nopții aparțin
+ * lunii următoare (vezi `carryInPremium`).
  */
 export function buildPremiumTable(
   dates: Date[],
   holidays: Record<string, string>,
 ): PremiumTable {
+  const lastIndex = dates.length - 1;
+  const overnight = (shift: Shift) =>
+    dates.map((d, i) => {
+      const split = computePremiumSplit(d, shift, holidays);
+      return i === lastIndex ? split.before : Math.round((split.before + split.after) * 100) / 100;
+    });
   return {
     Z: dates.map((d) => computePremiumHours(d, "Z", holidays)),
-    N: dates.map((d) => computePremiumHours(d, "N", holidays)),
+    N: overnight("N"),
     T1: dates.map((d) => computePremiumHours(d, "T1", holidays)),
     T2: dates.map((d) => computePremiumHours(d, "T2", holidays)),
-    N8: dates.map((d) => computePremiumHours(d, "N8", holidays)),
+    N8: overnight("N8"),
   };
+}
+
+const premiumTableCache = new Map<string, PremiumTable>();
+
+/** Tabel de ore de sărbătoare pentru o lună (0–11), păstrat în memorie pentru reutilizare. */
+export function monthPremiumTable(year: number, month: number): PremiumTable {
+  const key = `${year}-${month}`;
+  let table = premiumTableCache.get(key);
+  if (!table) {
+    table = buildPremiumTable(monthDays(year, month), holidayMapWithNextYear(year));
+    premiumTableCache.set(key, table);
+  }
+  return table;
+}
+
+/**
+ * Ore de sărbătoare/weekend care cad în luna curentă din noaptea începută în ultima zi a
+ * lunii anterioare (ex.: noaptea de 31 dec. → 1 ian.).
+ */
+export function carryInPremium(
+  previous: Schedule,
+  staffId: string,
+  year: number,
+  month: number,
+): number {
+  const lastPrevDay = new Date(year, month, 0);
+  const shift = previous[shiftKey(staffId, lastPrevDay.getDate() - 1)];
+  if (shift !== "N" && shift !== "N8") return 0;
+  return computePremiumSplit(lastPrevDay, shift, holidayMapWithNextYear(lastPrevDay.getFullYear()))
+    .after;
+}
+
+/** Total ore de sărbătoare/weekend ale persoanei în luna anterioară (după data orelor). */
+export function previousMonthPremium(
+  previous: Schedule,
+  staffId: string,
+  year: number,
+  month: number,
+): number {
+  const prevMonth = month === 0 ? 11 : month - 1;
+  const prevYear = month === 0 ? year - 1 : year;
+  const days = new Date(prevYear, prevMonth + 1, 0).getDate();
+  let total = 0;
+  let table: PremiumTable | undefined;
+  for (let i = 0; i < days; i++) {
+    const shift = previous[shiftKey(staffId, i)];
+    if (!shift) continue;
+    table ??= monthPremiumTable(prevYear, prevMonth);
+    total += lookupPremiumHours(table, i, shift);
+  }
+  return Math.round(total * 100) / 100;
 }
 
 export function lookupPremiumHours(
