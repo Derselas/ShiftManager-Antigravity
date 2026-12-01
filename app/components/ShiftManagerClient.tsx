@@ -46,8 +46,9 @@ import { validateSchedule } from "@/lib/validator";
 import { APP_AUTHOR, APP_VERSION } from "@/lib/version";
 import { buildShiftIcs, icsFileName } from "@/lib/ics";
 import { buildGroups, rulesForStaff, staffLocation } from "@/lib/groups";
+import { effectivePersonShiftHours } from "@/lib/norm";
 import { monthOvertime } from "@/lib/overtime";
-import { supportsStrictRotation } from "@/lib/rotation";
+import { personPattern, supportsStrictRotation } from "@/lib/rotation";
 import { CategoryModal } from "./CategoryModal";
 
 interface DialogState {
@@ -307,9 +308,19 @@ export function ShiftManagerClient() {
   const overtimeHistory = useMemo(() => {
     const earned: Record<string, number> = {};
     const recovered: Record<string, number> = {};
+    // Se judecă după formatul persoanei: un T1 dintr-o categorie de 12h câștigă tot ore suplimentare.
+    const weekdayPattern = new Map<string, boolean>();
     const eligible = staff.filter((m) => {
       const cat = staffCategoryMap.get(m.categoryId);
-      return (cat ? rulesForStaff(cat, prefs[m.id]) : undefined)?.shiftHours === 8;
+      if (!cat) return false;
+      const rules = rulesForStaff(cat, prefs[m.id]);
+      const pref = prefs[m.id];
+      if (effectivePersonShiftHours(rules, pref) !== 8) return false;
+      weekdayPattern.set(
+        m.id,
+        personPattern(rules, pref?.preferredShift ?? "any")?.type === "weekly",
+      );
+      return true;
     });
     if (eligible.length === 0) return { earned, recovered };
     for (let back = 1; back <= 24; back++) {
@@ -322,7 +333,7 @@ export function ShiftManagerClient() {
       }
       if (Object.keys(data).length === 0) continue;
       for (const m of eligible) {
-        const o = monthOvertime(data, m.id, d.getFullYear(), d.getMonth());
+        const o = monthOvertime(data, m.id, d.getFullYear(), d.getMonth(), weekdayPattern.get(m.id));
         earned[m.id] = (earned[m.id] ?? 0) + o.earned;
         recovered[m.id] = (recovered[m.id] ?? 0) + o.recovered;
       }
@@ -1428,6 +1439,7 @@ export function ShiftManagerClient() {
                 const s = combinedStats[m.id];
                 const cat = staffCategoryMap.get(m.categoryId);
                 const mRules = cat ? rulesForStaff(cat, prefs[m.id]) : undefined;
+                const mHours = mRules ? effectivePersonShiftHours(mRules, prefs[m.id]) : 12;
                 const mLocation = cat ? staffLocation(cat, prefs[m.id]) : undefined;
                 const t = cat ? CATEGORY_THEMES[cat.color] : CATEGORY_THEMES.blue;
                 if (!s) return null;
@@ -1452,14 +1464,16 @@ export function ShiftManagerClient() {
                       {s.total}h <span className="text-xs font-normal text-slate-400">/ {s.targetHours}h</span>
                     </div>
                     <div className="mt-1 text-[11px] text-slate-500">
-                      {mRules?.shiftHours === 8
-                        ? `${s.t1} dim. (T1) · ${s.t2} d.m. (T2)`
+                      {mHours === 8
+                        ? `${s.t1} dim. (T1) · ${s.t2} d.m. (T2)${s.t3 > 0 ? ` · ${s.t3} T3` : ""}${
+                            s.z > 0 ? ` · ${s.z} Z (12h)` : ""
+                          }`
                         : `${s.z} zile (12h)`}{" "}
-                      · {mRules?.hasNights ? `${s.n}/${s.targetNights} nopți · ` : ""}
+                      · {s.targetNights > 0 || s.n > 0 ? `${s.n}/${s.targetNights} nopți · ` : ""}
                       {s.c} concedii{s.l > 0 ? ` · ${s.l} libere` : ""} · ★ {s.premium}h
                     </div>
-                    {mRules?.shiftHours === 8 &&
-                      (s.overtime > 0 || s.recovered > 0 || mRules.holidayZOvertime) && (
+                    {mHours === 8 &&
+                      (s.overtime > 0 || s.recovered > 0 || mRules?.holidayZOvertime) && (
                         <div className="mt-1 text-[11px] font-semibold text-teal-700">
                           {(() => {
                             const balance =
