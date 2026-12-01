@@ -391,6 +391,16 @@ export function normalizeRules(partial?: Partial<Rules>): Rules {
   merged.weekendAfternoonMax = Number.isFinite(merged.weekendAfternoonMax)
     ? Math.max(0, merged.weekendAfternoonMax)
     : 0;
+  // Minimul de acoperire nu poate depăși maximul.
+  for (const [minKey, maxKey] of [
+    ["weekdayDayMin", "weekdayDayMax"],
+    ["weekendDayMin", "weekendDayMax"],
+    ["weekdayAfternoonMin", "weekdayAfternoonMax"],
+    ["weekendAfternoonMin", "weekendAfternoonMax"],
+    ["nightMin", "nightMax"],
+  ] as const) {
+    if (merged[minKey] > merged[maxKey]) merged[maxKey] = merged[minKey];
+  }
   if (!merged.hasNights) {
     merged.nightMin = 0;
     merged.nightMax = 0;
