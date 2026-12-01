@@ -43,7 +43,8 @@ export function CategoryModal({
   );
   const supportsShortRest = preset === "12h-full";
   const supports8hHoliday = preset === "8h-three" || preset === "8h-two" || preset === "8h-day";
-  const supportsRotation = preset === "8h-three" || preset === "8h-two" || preset === "12h-day";
+  const supportsRotation =
+    preset === "8h-three" || preset === "8h-two" || preset === "8h-day" || preset === "12h-day";
   const [strictRot, setStrictRot] = useState<boolean>(
     initial ? Boolean(initial.rules.strictRotation) : true,
   );
@@ -327,7 +328,9 @@ export function CategoryModal({
                     <div className="text-[11px] text-slate-500">
                       {preset === "12h-day"
                         ? "Z, Z, liber, liber, în ciclu continuu (și între luni), persoanele decalate între ele."
-                        : preset === "8h-two"
+                        : preset === "8h-day"
+                          ? "Toți lucrează T1 luni–vineri. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar, în rotație, recuperat cu R."
+                          : preset === "8h-two"
                           ? "O săptămână dimineață (T1), o săptămână după-masă (T2), în grupe decalate. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar, recuperat cu R."
                           : "O săptămână T1, o săptămână T2, o săptămână noapte (T3), în grupe decalate. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar, recuperat cu R."}
                     </div>
