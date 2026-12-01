@@ -46,6 +46,7 @@ import { validateSchedule } from "@/lib/validator";
 import { APP_AUTHOR, APP_VERSION } from "@/lib/version";
 import { buildShiftIcs, icsFileName } from "@/lib/ics";
 import { buildGroups, rulesForStaff, staffLocation } from "@/lib/groups";
+import { moveStaff, type StaffMoveTarget } from "@/lib/staff-move";
 import { effectivePersonShiftHours } from "@/lib/norm";
 import { monthOvertime } from "@/lib/overtime";
 import { isT1OnlyFormat, supportsStrictRotation } from "@/lib/rotation";
@@ -110,6 +111,9 @@ export function ShiftManagerClient() {
   const [newName, setNewName] = useState("");
   const [newMemberCatId, setNewMemberCatId] = useState<string>(DEFAULT_CATEGORIES[0].id);
   const [dragKey, setDragKey] = useState<string | null>(null);
+  // Tragerea persoanelor (reordonare / mutare între categorii și puncte de lucru).
+  const [dragStaffId, setDragStaffId] = useState<string | null>(null);
+  const [dropHint, setDropHint] = useState<{ staffId?: string; groupKey?: string; after?: boolean } | null>(null);
   const [status, setStatus] = useState("Salvat local în browser");
   const [past, setPast] = useState<Schedule[]>([]);
   const [future, setFuture] = useState<Schedule[]>([]);
@@ -601,6 +605,30 @@ export function ShiftManagerClient() {
 
   const handleRenameStaff = (id: string, name: string) => {
     setStaff((s) => s.map((m) => (m.id === id ? { ...m, name } : m)));
+  };
+
+  const handleMoveStaff = (target: StaffMoveTarget) => {
+    const id = dragStaffId;
+    setDragStaffId(null);
+    setDropHint(null);
+    if (!id) return;
+    const result = moveStaff(staff, prefs, id, target);
+    if (!result) return;
+    // Schimbarea listei de persoane reîncarcă luna din memorie: salvăm întâi preferințele noi
+    // (punctul de lucru), ca să nu fie suprascrise de reîncărcare.
+    try {
+      saveMonthData(localStorage, year, month, { schedule, prefs: result.prefs, versions });
+    } catch {
+      setStatus("Eroare la salvarea locală");
+    }
+    setStaff(result.staff);
+    setPrefs(result.prefs);
+    const member = staff.find((m) => m.id === id);
+    const cat = categories.find((x) => x.id === target.categoryId);
+    const loc = cat?.locations?.find((l) => l.id === target.locationId);
+    setStatus(
+      `${member?.name ?? "Persoana"} mutată${cat ? ` în ${cat.name}${loc ? ` · ${loc.name}` : ""}` : ""}`,
+    );
   };
 
   const handleChangeStaffCategory = (id: string, categoryId: string) => {
@@ -1698,8 +1726,17 @@ export function ShiftManagerClient() {
 
                   return (
                     <Fragment key={cat.id}>
-                      {/* Category Group Banner Row */}
-                      <tr>
+                      {/* Category Group Banner Row (țintă de mutare: sfârșitul categoriei) */}
+                      <tr
+                        onDragOver={(e) => {
+                          if (dragStaffId) e.preventDefault();
+                        }}
+                        onDrop={(e) => {
+                          if (!dragStaffId) return;
+                          e.preventDefault();
+                          handleMoveStaff({ categoryId: cat.id });
+                        }}
+                      >
                         <td
                           colSpan={dates.length + 4}
                           className={`px-3 py-2 text-left ${catTheme.groupRow}`}
@@ -1737,10 +1774,26 @@ export function ShiftManagerClient() {
                         return (
                           <Fragment key={group.key}>
                       {group.location && (
-                        <tr>
+                        <tr
+                          onDragOver={(e) => {
+                            if (!dragStaffId) return;
+                            e.preventDefault();
+                            setDropHint((h) => (h?.groupKey === group.key && !h.staffId ? h : { groupKey: group.key }));
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            handleMoveStaff({ categoryId: cat.id, locationId: group.location?.id });
+                          }}
+                        >
                           <td
                             colSpan={dates.length + 4}
-                            className="border-b border-slate-200 bg-white px-3 py-1.5 text-left"
+                            className={`border-b border-slate-200 px-3 py-1.5 text-left ${
+                              dropHint?.groupKey === group.key && !dropHint.staffId
+                                ? "bg-blue-100"
+                                : dragStaffId
+                                  ? "bg-blue-50/70"
+                                  : "bg-white"
+                            }`}
                           >
                             <span className={`text-[11px] font-extrabold ${catTheme.groupText}`}>
                               ▸ {group.location.name}
@@ -1757,10 +1810,22 @@ export function ShiftManagerClient() {
                       )}
 
                       {catStaff.length === 0 && (
-                        <tr>
+                        <tr
+                          onDragOver={(e) => {
+                            if (!dragStaffId) return;
+                            e.preventDefault();
+                            setDropHint((h) => (h?.groupKey === group.key && !h.staffId ? h : { groupKey: group.key }));
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            handleMoveStaff({ categoryId: cat.id, locationId: group.location?.id });
+                          }}
+                        >
                           <td
                             colSpan={dates.length + 4}
-                            className="border-b border-slate-100 py-4 text-xs text-slate-400"
+                            className={`border-b border-slate-100 py-4 text-xs text-slate-400 ${
+                              dropHint?.groupKey === group.key && !dropHint.staffId ? "bg-blue-100" : ""
+                            }`}
                           >
                             Nicio persoană în „{group.label}”. Apasă pe „Personal” pentru a adăuga sau a muta persoane.
                           </td>
@@ -1779,8 +1844,51 @@ export function ShiftManagerClient() {
                           .toUpperCase();
 
                         return (
-                          <tr key={member.id} className="hover:bg-slate-50/50">
-                            <th className="sticky left-0 z-10 border-b border-r border-slate-200 bg-white px-3 py-2 text-left font-semibold text-slate-800">
+                          <tr
+                            key={member.id}
+                            className={`hover:bg-slate-50/50 ${dragStaffId === member.id ? "opacity-40" : ""} ${
+                              dropHint?.staffId === member.id
+                                ? dropHint.after
+                                  ? "[&>*]:shadow-[inset_0_-3px_0_0_#2563eb]"
+                                  : "[&>*]:shadow-[inset_0_3px_0_0_#2563eb]"
+                                : ""
+                            }`}
+                            onDragOver={(e) => {
+                              if (!dragStaffId || dragStaffId === member.id) return;
+                              e.preventDefault();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const after = e.clientY > rect.top + rect.height / 2;
+                              setDropHint((h) =>
+                                h?.staffId === member.id && h.after === after
+                                  ? h
+                                  : { staffId: member.id, after },
+                              );
+                            }}
+                            onDrop={(e) => {
+                              if (!dragStaffId) return;
+                              e.preventDefault();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              handleMoveStaff({
+                                staffId: member.id,
+                                after: e.clientY > rect.top + rect.height / 2,
+                                categoryId: member.categoryId,
+                                locationId: group.location?.id,
+                              });
+                            }}
+                          >
+                            <th
+                              draggable
+                              onDragStart={(e) => {
+                                setDragStaffId(member.id);
+                                e.dataTransfer.effectAllowed = "move";
+                                e.dataTransfer.setData("text/plain", member.id);
+                              }}
+                              onDragEnd={() => {
+                                setDragStaffId(null);
+                                setDropHint(null);
+                              }}
+                              title="Trage numele ca să reordonezi sau să muți persoana în alt punct sau altă categorie"
+                              className="sticky left-0 z-10 cursor-grab border-b border-r border-slate-200 bg-white px-3 py-2 text-left font-semibold text-slate-800 active:cursor-grabbing">
                               <span
                                 className={`mr-2 inline-grid h-7 w-7 place-items-center rounded-lg text-[10px] font-extrabold ${catTheme.avatar}`}
                               >

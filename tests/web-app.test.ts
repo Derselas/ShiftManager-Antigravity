@@ -17,6 +17,7 @@ import { computePersonNorm } from "../lib/norm.ts";
 import { locationRulesFromPreset } from "../lib/presets.ts";
 import { holidayDayIndexes, monthOvertime } from "../lib/overtime.ts";
 import { rotationMode } from "../lib/rotation.ts";
+import { moveStaff } from "../lib/staff-move.ts";
 import { restConflicts, shortDayRestDays, shortNightRestDays, staffShiftReader } from "../lib/rest-rules.ts";
 import {
   ensureMigratedStorage,
@@ -826,4 +827,42 @@ test("8h T1-only: T1 Monday–Friday, weekends and holidays covered by Z overtim
   }
   assert.equal(overtime, 12 * dates.filter((_, i) => nonWorkday(i)).length);
   assert.deepEqual(validation.warnings, []);
+});
+
+test("moveStaff: reorder, move to another point, move to another category (resets point)", () => {
+  const staff = [
+    { id: "a", name: "A", categoryId: "c1" },
+    { id: "b", name: "B", categoryId: "c1" },
+    { id: "c", name: "C", categoryId: "c1" },
+    { id: "d", name: "D", categoryId: "c2" },
+  ];
+  const prefs: Record<string, { unavailable: number[]; preferred: number[]; preferredShift: "any"; locationId?: string }> = {
+    a: { unavailable: [3], preferred: [], preferredShift: "any", locationId: "P1" },
+  };
+
+  // reordonare în aceeași categorie: C înaintea lui A
+  const reorder = moveStaff(staff, prefs, "c", { staffId: "a", after: false, categoryId: "c1", locationId: "P1" });
+  assert.deepEqual(reorder!.staff.map((m) => m.id), ["c", "a", "b", "d"]);
+  assert.equal(reorder!.prefs.c.locationId, "P1", "C intră în punctul lui A");
+
+  // inserare după persoana țintă
+  const after = moveStaff(staff, prefs, "a", { staffId: "b", after: true, categoryId: "c1", locationId: "P1" });
+  assert.deepEqual(after!.staff.map((m) => m.id), ["b", "a", "c", "d"]);
+  assert.equal(after!.prefs, prefs, "același punct → preferințele rămân neschimbate");
+
+  // mutare în alt punct (rând-titlu): ajunge la sfârșitul categoriei, cu punctul nou
+  const toPoint = moveStaff(staff, prefs, "a", { categoryId: "c1", locationId: "P2" });
+  assert.deepEqual(toPoint!.staff.map((m) => m.id), ["b", "c", "a", "d"]);
+  assert.equal(toPoint!.prefs.a.locationId, "P2");
+  assert.deepEqual(toPoint!.prefs.a.unavailable, [3], "restul preferințelor se păstrează");
+
+  // mutare în altă categorie: punctul vechi dispare
+  const toCategory = moveStaff(staff, prefs, "a", { staffId: "d", after: true, categoryId: "c2" });
+  assert.equal(toCategory!.staff.find((m) => m.id === "a")!.categoryId, "c2");
+  assert.deepEqual(toCategory!.staff.map((m) => m.id), ["b", "c", "d", "a"]);
+  assert.equal(toCategory!.prefs.a.locationId, undefined);
+
+  // fără schimbare
+  assert.equal(moveStaff(staff, prefs, "a", { staffId: "a", categoryId: "c1" }), null);
+  assert.equal(moveStaff(staff, prefs, "a", { staffId: "b", after: false, categoryId: "c1", locationId: "P1" }), null);
 });
