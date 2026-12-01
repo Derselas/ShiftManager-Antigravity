@@ -51,6 +51,7 @@ import { effectivePersonShiftHours } from "@/lib/norm";
 import { monthOvertime } from "@/lib/overtime";
 import { isT1OnlyFormat, supportsStrictRotation } from "@/lib/rotation";
 import { CategoryModal } from "./CategoryModal";
+import { ShiftLegend } from "./ShiftLegend";
 
 interface DialogState {
   title: string;
@@ -1638,44 +1639,7 @@ export function ShiftManagerClient() {
             })}
           </div>
 
-          <div className="no-print flex flex-wrap items-center gap-3.5 border-b border-slate-200 px-4 py-2 text-[11px] text-slate-600">
-            {visibleCategories.map((cat) => (
-              <span key={cat.id} className="flex items-center gap-1.5 font-semibold">
-                <i className={`inline-block h-2.5 w-2.5 rounded-sm ${CATEGORY_THEMES[cat.color].dot}`} />
-                {cat.name}
-              </span>
-            ))}
-            <span className="h-3.5 w-px bg-slate-200" />
-            <span className="flex items-center gap-1.5">
-              <i
-                className={`inline-block h-2.5 w-2.5 rounded-sm ${
-                  activeTheme ? activeTheme.dot : "bg-blue-500"
-                }`}
-              />{" "}
-              Zi (Z / T1)
-            </span>
-            <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-amber-400" /> După-masă (T2)
-            </span>
-            <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-500" /> Noapte 12h (N)
-            </span>
-            <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-indigo-500" /> T3 noapte 8h (22–07)
-            </span>
-            <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Concediu (C)
-            </span>
-            <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm border border-slate-400 bg-slate-200" /> Liber (L)
-            </span>
-            <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm border border-teal-400 bg-teal-100" /> Liber compensator (R)
-            </span>
-            <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-rose-500" /> Problemă
-            </span>
-          </div>
+          <ShiftLegend />
 
           <div className="print-table-wrap max-h-[calc(100vh-340px)] overflow-auto">
             <table className="w-full min-w-[1180px] border-separate border-spacing-0 text-center text-[11px]">
