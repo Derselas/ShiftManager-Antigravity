@@ -103,7 +103,7 @@ export function ShiftManagerClient() {
   });
 
   const [panel, setPanel] = useState<"staff" | "rules" | "stats" | null>(null);
-  const [paintShift, setPaintShift] = useState<"cycle" | "Z" | "N" | "T1" | "T2" | "N8" | "C" | "L" | "R" | "clear">("cycle");
+  const [paintShift, setPaintShift] = useState<"cycle" | "Z" | "N" | "T1" | "T2" | "T3" | "C" | "L" | "R" | "clear">("cycle");
   const [newName, setNewName] = useState("");
   const [newMemberCatId, setNewMemberCatId] = useState<string>(DEFAULT_CATEGORIES[0].id);
   const [dragKey, setDragKey] = useState<string | null>(null);
@@ -399,12 +399,12 @@ export function ShiftManagerClient() {
       return;
     }
 
-    const sequence: ("Z" | "N" | "T1" | "T2" | "N8" | "C" | "L" | "R")[] = [
+    const sequence: ("Z" | "N" | "T1" | "T2" | "T3" | "C" | "L" | "R")[] = [
       "Z",
       "N",
       "T1",
       "T2",
-      "N8",
+      "T3",
       "C",
       "L",
       "R",
@@ -1034,12 +1034,12 @@ export function ShiftManagerClient() {
                       }
                       className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800"
                     >
-                      <option value="any">Oricare (12h: Z + N)</option>
-                      <option value="Z">Doar Zi 12h (Z, fără nopți)</option>
-                      <option value="T1">8h Dimineață (T1: 07–15)</option>
-                      <option value="T2">8h După-masă (T2: 14–22)</option>
-                      <option value="T1T2">8h Dimineață + După-masă (T1 + T2)</option>
-                      <option value="8h">8h 3 schimburi (T1 + T2 + N8)</option>
+                      <option value="any">Ca în categorie</option>
+                      <option value="Z">Z Z liber liber (12h, fără nopți)</option>
+                      <option value="T1">Doar T1 (8h 07–15, luni–vineri)</option>
+                      <option value="T2">Doar T2 (8h 14–22, luni–vineri)</option>
+                      <option value="T1T2">T1 + T2 (rotație săptămânală)</option>
+                      <option value="8h">T1 + T2 + T3 (rotație săptămânală, noapte)</option>
                     </select>
                     <button
                       type="button"
@@ -1202,7 +1202,7 @@ export function ShiftManagerClient() {
                   <span className="font-semibold text-slate-700">
                     {rulesTargetCategory.rules.shiftHours === 12
                       ? "Rotație strictă: Z, Z, liber, liber"
-                      : "Rotație strictă: săptămâni alternate T1 / T2 / N8, weekend pe Z suplimentar"}
+                      : "Rotație strictă: săptămâni alternate T1 / T2 / T3, weekend pe Z suplimentar"}
                   </span>
                   <input
                     type="checkbox"
@@ -1449,12 +1449,12 @@ export function ShiftManagerClient() {
             <span className="mr-1 font-bold text-slate-500">Selectare rapidă:</span>
             {(
               [
-                ["cycle", "Ciclic", "Click ciclează Z → N → T1 → T2 → N8 → C → L → R"],
+                ["cycle", "Ciclic", "Click ciclează Z → N → T1 → T2 → T3 → C → L → R"],
                 ["Z", "Z (12h 07–19)", "Tură Zi 12 ore (07:00–19:00)"],
                 ["N", "N (12h 19–07)", "Tură Noapte 12 ore (19:00–07:00)"],
                 ["T1", "T1 (8h 07–15)", "Tură 8 ore Dimineață (07:00–15:00)"],
                 ["T2", "T2 (8h 14–22)", "Tură 8 ore După-masă (14:00–22:00)"],
-                ["N8", "N8 (8h 22–07)", "Tură 8 ore Noapte (22:00–07:00)"],
+                ["T3", "T3 (8h 22–07)", "Tură 8 ore Noapte (22:00–07:00)"],
                 ["C", "C (Concediu)", "Concediu (scade norma)"],
                 ["L", "L (Liber)", "Liber (ocolit la generare)"],
                 ["R", "R (Liber compensator)", "Liber compensator: recuperează ore suplimentare (scade norma cu 8h)"],
@@ -1503,7 +1503,7 @@ export function ShiftManagerClient() {
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-500" /> Noapte 12h (N)
             </span>
             <span className="flex items-center gap-1.5">
-              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-indigo-500" /> Noapte 8h (N8: 22–07)
+              <i className="inline-block h-2.5 w-2.5 rounded-sm bg-indigo-500" /> T3 noapte 8h (22–07)
             </span>
             <span className="flex items-center gap-1.5">
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Concediu (C)
@@ -1655,7 +1655,7 @@ export function ShiftManagerClient() {
                                 shift === "N" ? "Noapte 19:00–07:00 (12h)" : "",
                                 shift === "T1" ? "Dimineață 07:00–15:00 (8h)" : "",
                                 shift === "T2" ? "După-masă 14:00–22:00 (8h)" : "",
-                                shift === "N8" ? "Noapte 22:00–07:00 (8h)" : "",
+                                shift === "T3" ? "T3 noapte 22:00–07:00 (8h)" : "",
                                 shift === "L" ? "Liber (zi ocolită la generare)" : "",
                                 shift === "R" ? "Liber compensator (recuperează 8h suplimentare)" : "",
                                 isUnavail ? "Zi indisponibilă" : "",
@@ -1670,7 +1670,7 @@ export function ShiftManagerClient() {
                                     ? "border border-amber-300 bg-amber-100/90 text-amber-900"
                                     : shift === "N"
                                       ? "border border-violet-200 bg-violet-50 text-violet-700"
-                                      : shift === "N8"
+                                      : shift === "T3"
                                         ? "border border-indigo-300 bg-indigo-100 text-indigo-800"
                                         : shift === "C"
                                           ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
@@ -1699,7 +1699,7 @@ export function ShiftManagerClient() {
                                       shift === "N" ||
                                       shift === "T1" ||
                                       shift === "T2" ||
-                                      shift === "N8"
+                                      shift === "T3"
                                     }
                                     onDragStart={() => setDragKey(k)}
                                     onClick={() => handleCellClick(member, i)}

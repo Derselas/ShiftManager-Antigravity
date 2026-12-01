@@ -1,5 +1,5 @@
 import { supportsStrictRotation } from "./rotation.ts";
-export type Shift = "Z" | "N" | "T1" | "T2" | "N8" | "C" | "L" | "R";
+export type Shift = "Z" | "N" | "T1" | "T2" | "T3" | "C" | "L" | "R";
 
 export type CategoryColor = "blue" | "green" | "lightblue" | "violet" | "amber" | "rose";
 
@@ -18,7 +18,7 @@ export interface Rules {
    */
   holidayZOvertime?: boolean;
   /**
-   * Rotație strictă: 8h cu mai multe ture → săptămâni alternate T1 / T2 / N8 (grupe decalate);
+   * Rotație strictă: 8h cu mai multe ture → săptămâni alternate T1 / T2 / T3 (grupe decalate);
    * 12h fără nopți → Z Z liber liber. Weekendurile/sărbătorile 8h se acoperă cu Z (12h) suplimentar.
    */
   strictRotation?: boolean;
@@ -54,6 +54,14 @@ export interface StaffMember {
 export type Schedule = Record<string, Shift>;
 
 /**
+ * Format de lucru al unei persoane (tabul „Personal”), cu aceleași reguli ca la categorii:
+ * - "any": ca în categorie
+ * - "Z": Z Z liber liber (12h, fără nopți)
+ * - "T1" / "T2": doar T1 sau doar T2, luni–vineri
+ * - "T1T2": rotație săptămânală T1 ↔ T2
+ * - "8h": rotație săptămânală T1 → T2 → T3 (cu noapte)
+ *
+ * (istoric)
  * - "any": any shift allowed by the category
  * - "Z": Day only (no nights; in 8h mode allows T1 & T2, no N)
  * - "T1": Morning only (8h mode)
@@ -82,7 +90,7 @@ export interface StaffStats {
   t1: number;
   t2: number;
   n: number;
-  n8: number;
+  t3: number;
   c: number;
   l: number;
   /** Zile de liber compensator (R). */

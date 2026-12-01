@@ -32,7 +32,7 @@ const PRESETS: { id: PresetId; title: string; desc: string; rules: Rules }[] = [
   {
     id: "8h-three",
     title: "Ture 8h în 3 schimburi (T1 + T2 + N)",
-    desc: "Dimineață 07–15 (T1), După-masă 14–22 (T2), Noapte 22–07 (N8)",
+    desc: "Dimineață 07–15 (T1), După-masă 14–22 (T2), Noapte 22–07 (T3)",
     rules: { ...RULES_8H_THREE_SHIFTS, strictRotation: true },
   },
   {
@@ -233,7 +233,7 @@ export function CategoryModal({
                         ? "Z, Z, liber, liber, în ciclu continuu (și între luni), persoanele decalate între ele."
                         : preset === "8h-two"
                           ? "O săptămână dimineață (T1), o săptămână după-masă (T2), în grupe decalate. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar, recuperat cu R."
-                          : "O săptămână T1, o săptămână T2, o săptămână noapte (N8), în grupe decalate. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar, recuperat cu R."}
+                          : "O săptămână T1, o săptămână T2, o săptămână noapte (T3), în grupe decalate. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar, recuperat cu R."}
                     </div>
                   </div>
                 </label>

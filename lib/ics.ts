@@ -13,7 +13,7 @@ const SHIFT_TIMES: Record<string, ShiftTime> = {
   N: { title: "Tură noapte (N)", startHour: 19, endHour: 7, overnight: true },
   T1: { title: "Tură dimineață (T1)", startHour: 7, endHour: 15, overnight: false },
   T2: { title: "Tură după-masă (T2)", startHour: 14, endHour: 22, overnight: false },
-  N8: { title: "Tură noapte 8h (N8)", startHour: 22, endHour: 7, overnight: true },
+  T3: { title: "Tură T3 (noapte 8h)", startHour: 22, endHour: 7, overnight: true },
 };
 
 const pad = (n: number) => String(n).padStart(2, "0");

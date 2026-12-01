@@ -2,12 +2,12 @@ import type { PreferredShift, Rules } from "./types.ts";
 
 /**
  * Rotație strictă:
- * - "weekly": format 8h cu cel puțin două ture (T1+T2 sau T1+T2+N8): o săptămână T1, următoarea T2,
- *   apoi N8 (dacă există), în grupe decalate. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar.
+ * - "weekly": format 8h cu cel puțin două ture (T1+T2 sau T1+T2+T3): o săptămână T1, următoarea T2,
+ *   apoi T3 (dacă există), în grupe decalate. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar.
  * - "twoOnTwoOff": format 12h fără nopți („Doar Z”): Z, Z, liber, liber, în ciclu continuu.
  */
 export type RotationMode = "weekly" | "twoOnTwoOff";
-export type RotationShift = "T1" | "T2" | "N8";
+export type RotationShift = "T1" | "T2" | "T3";
 
 export function hasAfternoonShift(rules: Rules): boolean {
   return rules.weekdayAfternoonMax > 0 || rules.weekendAfternoonMax > 0;
@@ -17,7 +17,7 @@ export function hasAfternoonShift(rules: Rules): boolean {
 export function weeklyRotationKinds(rules: Rules): RotationShift[] {
   const kinds: RotationShift[] = ["T1"];
   if (hasAfternoonShift(rules)) kinds.push("T2");
-  if (rules.hasNights) kinds.push("N8");
+  if (rules.hasNights) kinds.push("T3");
   return kinds;
 }
 
@@ -33,13 +33,39 @@ export function rotationMode(rules: Rules): RotationMode | null {
   return rules.strictRotation ? supportsStrictRotation(rules) : null;
 }
 
-/** Turele între care alternează o persoană, în funcție de preferința ei. */
-export function personRotationKinds(rules: Rules, preferred: PreferredShift): RotationShift[] {
-  if (preferred === "Z") return [];
-  if (preferred === "T1") return ["T1"];
-  if (preferred === "T2") return ["T2"];
-  const kinds = weeklyRotationKinds(rules);
-  return preferred === "T1T2" ? kinds.filter((k) => k !== "N8") : kinds;
+/**
+ * Modelul de lucru al unei persoane (aceleași reguli ca la categorii):
+ * - "twoOnTwoOff": Z, Z, liber, liber (12h, fără nopți);
+ * - "weekly": blocuri săptămânale luni–vineri, alternând turele din `kinds`
+ *   (o singură tură = fixă; T1+T2 sau T1+T2+T3 = rotație).
+ */
+export type PersonPattern =
+  | { type: "twoOnTwoOff" }
+  | { type: "weekly"; kinds: RotationShift[] };
+
+/**
+ * Modelul persoanei: formatul ales în tabul „Personal” are prioritate; „Ca în categorie” preia
+ * rotația strictă a categoriei (dacă e activă), altfel persoana nu are model fix (null).
+ */
+export function personPattern(rules: Rules, preferred: PreferredShift): PersonPattern | null {
+  switch (preferred) {
+    case "Z":
+      return { type: "twoOnTwoOff" };
+    case "T1":
+      return { type: "weekly", kinds: ["T1"] };
+    case "T2":
+      return { type: "weekly", kinds: ["T2"] };
+    case "T1T2":
+      return { type: "weekly", kinds: ["T1", "T2"] };
+    case "8h":
+      return { type: "weekly", kinds: ["T1", "T2", "T3"] };
+    default: {
+      const mode = rotationMode(rules);
+      if (mode === "twoOnTwoOff") return { type: "twoOnTwoOff" };
+      if (mode === "weekly") return { type: "weekly", kinds: weeklyRotationKinds(rules) };
+      return null;
+    }
+  }
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;

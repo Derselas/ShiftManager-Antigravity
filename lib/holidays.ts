@@ -127,7 +127,7 @@ export function computePremiumSplit(
   shift: Shift | undefined,
   holidays: Record<string, string>,
 ): PremiumSplit {
-  if (shift !== "Z" && shift !== "N" && shift !== "T1" && shift !== "T2" && shift !== "N8") {
+  if (shift !== "Z" && shift !== "N" && shift !== "T1" && shift !== "T2" && shift !== "T3") {
     return { before: 0, after: 0 };
   }
   const start = new Date(date);
@@ -145,7 +145,7 @@ export function computePremiumSplit(
   } else if (shift === "T2") {
     startHour = 14;
     totalMinutes = 480;
-  } else if (shift === "N8") {
+  } else if (shift === "T3") {
     // 22:00–07:00 (counted as 8h paid night shift, 22:00–06:00 window)
     startHour = 22;
     totalMinutes = 480;
@@ -171,7 +171,7 @@ export interface PremiumTable {
   N: number[];
   T1: number[];
   T2: number[];
-  N8: number[];
+  T3: number[];
 }
 
 /**
@@ -197,7 +197,7 @@ export function buildPremiumTable(
     N: overnight("N"),
     T1: dates.map((d) => computePremiumHours(d, "T1", holidays)),
     T2: dates.map((d) => computePremiumHours(d, "T2", holidays)),
-    N8: overnight("N8"),
+    T3: overnight("T3"),
   };
 }
 
@@ -226,7 +226,7 @@ export function carryInPremium(
 ): number {
   const lastPrevDay = new Date(year, month, 0);
   const shift = previous[shiftKey(staffId, lastPrevDay.getDate() - 1)];
-  if (shift !== "N" && shift !== "N8") return 0;
+  if (shift !== "N" && shift !== "T3") return 0;
   return computePremiumSplit(lastPrevDay, shift, holidayMapWithNextYear(lastPrevDay.getFullYear()))
     .after;
 }
@@ -261,7 +261,7 @@ export function lookupPremiumHours(
   if (shift === "N") return table.N[dayIndex] ?? 0;
   if (shift === "T1") return table.T1[dayIndex] ?? 0;
   if (shift === "T2") return table.T2[dayIndex] ?? 0;
-  if (shift === "N8") return table.N8[dayIndex] ?? 0;
+  if (shift === "T3") return table.T3[dayIndex] ?? 0;
   return 0;
 }
 

@@ -60,11 +60,13 @@ function safeParse<T>(raw: string | null, fallback: T): T {
 
 function normalizeShift(value: unknown): Shift | null {
   if (value === "D" || value === "Z") return "Z";
+  // Cod vechi „N8” (noapte 8h) redenumit în „T3”.
+  if (value === "N8") return "T3";
   if (
     value === "T1" ||
     value === "T2" ||
     value === "N" ||
-    value === "N8" ||
+    value === "T3" ||
     value === "C" ||
     value === "L" ||
     value === "R"
@@ -171,7 +173,7 @@ export function migratePreferencesKeys(
           ? "Z"
           : rawShift === "T1" || rawShift === "T2" || rawShift === "T1T2" || rawShift === "8h"
             ? rawShift
-            : rawShift === "N8"
+            : rawShift === "T3" || rawShift === "N8"
               ? "8h"
               : "any",
     };
