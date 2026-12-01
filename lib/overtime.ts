@@ -20,7 +20,7 @@ export interface MonthOvertime {
 }
 
 /**
- * Ore suplimentare ale unei persoane într-o lună: Z lucrat în sărbători legale (câștigate)
+ * Ore suplimentare ale unei persoane într-o lună: Z lucrat în weekend sau sărbători legale (câștigate)
  * și zile R în zile lucrătoare (recuperate). Se apelează doar pentru personal pe format 8h.
  */
 export function monthOvertime(
@@ -34,7 +34,7 @@ export function monthOvertime(
   let recovered = 0;
   monthDays(year, month).forEach((d, i) => {
     const code = schedule[shiftKey(staffId, i)];
-    if (code === "Z" && holidays[iso(d.getFullYear(), d.getMonth(), d.getDate())]) {
+    if (code === "Z" && !isWorkday(d, holidays)) {
       earned += HOLIDAY_Z_HOURS;
     } else if (code === "R" && isWorkday(d, holidays)) {
       recovered += RECOVERY_DAY_HOURS;

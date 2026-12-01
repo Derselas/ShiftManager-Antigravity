@@ -1,3 +1,4 @@
+import { supportsStrictRotation } from "./rotation.ts";
 export type Shift = "Z" | "N" | "T1" | "T2" | "N8" | "C" | "L" | "R";
 
 export type CategoryColor = "blue" | "green" | "lightblue" | "violet" | "amber" | "rose";
@@ -16,6 +17,11 @@ export interface Rules {
    * Orele din aceste ture sunt suplimentare (nu consumă norma) și se recuperează cu zile „R”.
    */
   holidayZOvertime?: boolean;
+  /**
+   * Rotație strictă: 8h cu mai multe ture → săptămâni alternate T1 / T2 / N8 (grupe decalate);
+   * 12h fără nopți → Z Z liber liber. Weekendurile/sărbătorile 8h se acoperă cu Z (12h) suplimentar.
+   */
+  strictRotation?: boolean;
   weekdayDayMin: number;
   weekdayDayMax: number;
   weekendDayMin: number;
@@ -336,6 +342,7 @@ export function normalizeRules(partial?: Partial<Rules>): Rules {
   merged.allowConsecutiveDays = Boolean(merged.allowConsecutiveDays);
   merged.allowShortNightRest = merged.shiftHours === 12 && Boolean(merged.allowShortNightRest);
   merged.holidayZOvertime = merged.shiftHours === 8 && Boolean(merged.holidayZOvertime);
+  merged.strictRotation = Boolean(merged.strictRotation) && supportsStrictRotation(merged) !== null;
   merged.weekdayAfternoonMin = Number.isFinite(merged.weekdayAfternoonMin)
     ? Math.max(0, merged.weekdayAfternoonMin)
     : 0;

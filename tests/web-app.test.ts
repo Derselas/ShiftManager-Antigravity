@@ -6,7 +6,9 @@ import {
   carryInPremium,
   computePremiumHours,
   holidayMapWithNextYear,
+  iso,
   monthDays,
+  weekKey,
   previousMonthPremium,
 } from "../lib/holidays.ts";
 import { buildShiftIcs, icsFileName } from "../lib/ics.ts";
@@ -23,6 +25,7 @@ import {
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_STAFF,
+  RULES_12H_FULL,
   RULES_8H_THREE_SHIFTS,
   RULES_8H_TWO_SHIFTS,
   shiftKey,
@@ -424,4 +427,94 @@ test("R (compensatory day off) lowers the norm like leave, is kept by regenerati
     earned: 12,
     recovered: 8,
   });
+});
+
+const Z_ONLY_ROTATION = {
+  ...RULES_12H_FULL,
+  hasNights: false,
+  nightMin: 0,
+  nightMax: 0,
+  monthlyNights: 0,
+  weeklyNights: 0,
+  allowConsecutiveDays: true,
+  strictRotation: true,
+};
+
+test("strict weekly rotation T1+T2+N8: one shift per week, T1 → T2 → N8, balanced groups", () => {
+  const staff = DEFAULT_STAFF.slice(0, 6);
+  const rules = { ...RULES_8H_THREE_SHIFTS, strictRotation: true };
+  const previous = generateSchedule(2026, 10, {}, staff, {}, rules);
+  const schedule = generateSchedule(2026, 11, {}, staff, {}, rules, previous);
+  const dates = monthDays(2026, 11);
+
+  // fiecare persoană are aceeași tură pe tot blocul luni–vineri (zile lucrătoare)
+  const weekShift = new Map<string, string>();
+  for (const m of staff) {
+    dates.forEach((d, i) => {
+      const s = schedule[shiftKey(m.id, i)];
+      if (!["T1", "T2", "N8"].includes(s)) return;
+      const key = `${m.id}:${weekKey(d)}`;
+      assert.ok(!weekShift.has(key) || weekShift.get(key) === s, `tură unică pe săptămână (${key})`);
+      weekShift.set(key, s);
+    });
+  }
+  // săptămâna următoare urmează ciclul T1 → T2 → N8 → T1
+  const order = { T1: "T2", T2: "N8", N8: "T1" } as Record<string, string>;
+  for (const m of staff) {
+    const weeks = [...new Set(dates.map((d) => weekKey(d)))];
+    for (let w = 0; w + 1 < weeks.length; w++) {
+      const a = weekShift.get(`${m.id}:${weeks[w]}`);
+      const b = weekShift.get(`${m.id}:${weeks[w + 1]}`);
+      if (a && b) assert.equal(b, order[a]);
+    }
+  }
+  // grupe echilibrate: într-o zi lucrătoare, 2 pe fiecare tură
+  const wed = dates.findIndex((d) => d.getDay() === 3 && !holidayMapWithNextYear(2026)[iso(2026, 11, d.getDate())]);
+  const counts = { T1: 0, T2: 0, N8: 0 } as Record<string, number>;
+  for (const m of staff) counts[schedule[shiftKey(m.id, wed)]]++;
+  assert.deepEqual(counts, { T1: 2, T2: 2, N8: 2 });
+
+  const validation = validateSchedule(2026, 11, schedule, staff, {}, rules, previous);
+  assert.deepEqual(validation.warnings, [], "fără avertismente (nopți consecutive permise, fără conflicte de repaus)");
+});
+
+test("strict weekly rotation: weekends and holidays covered by Z (12h) overtime", () => {
+  const staff = DEFAULT_STAFF.slice(0, 6);
+  const rules = { ...RULES_8H_TWO_SHIFTS, strictRotation: true };
+  const schedule = generateSchedule(2026, 11, {}, staff, {}, rules);
+  const dates = monthDays(2026, 11);
+  const holidays = holidayMapWithNextYear(2026);
+  dates.forEach((d, i) => {
+    const workday = d.getDay() > 0 && d.getDay() < 6 && !holidays[iso(2026, 11, d.getDate())];
+    const zCount = staff.filter((m) => schedule[shiftKey(m.id, i)] === "Z").length;
+    assert.equal(zCount, workday ? 0 : 1, `ziua ${i + 1}`);
+  });
+  const validation = validateSchedule(2026, 11, schedule, staff, {}, rules);
+  const overtime = staff.reduce((s, m) => s + validation.stats[m.id].overtime, 0);
+  const nonWorkdays = dates.filter(
+    (d) => d.getDay() === 0 || d.getDay() === 6 || holidays[iso(2026, 11, d.getDate())],
+  ).length;
+  assert.equal(overtime, 12 * nonWorkdays);
+  for (const m of staff) assert.equal(validation.stats[m.id].diff, 0);
+});
+
+test("strict Z Z off off rotation: 2 on, 2 off, 2 people per day, continuous across months", () => {
+  const staff = DEFAULT_STAFF.slice(0, 4);
+  const nov = generateSchedule(2026, 10, {}, staff, {}, Z_ONLY_ROTATION);
+  const dec = generateSchedule(2026, 11, {}, staff, {}, Z_ONLY_ROTATION, nov);
+  const days = (s: Record<string, string>, id: string, count: number) =>
+    Array.from({ length: count }, (_, i) => (s[shiftKey(id, i)] === "Z" ? "Z" : "."));
+  for (const m of staff) {
+    const line = [...days(nov, m.id, 30), ...days(dec, m.id, 31)].join("");
+    assert.ok(!line.includes("ZZZ"), "niciodată 3 Z la rând");
+    assert.ok(!line.includes("..."), "niciodată 3 zile libere la rând");
+    assert.ok(!line.includes("Z.Z"), "tiparul e Z Z liber liber");
+  }
+  for (const schedule of [nov, dec]) {
+    const total = Object.keys(schedule).length;
+    const monthLen = schedule === nov ? 30 : 31;
+    assert.equal(total, monthLen * 2, "două persoane pe zi");
+  }
+  const validation = validateSchedule(2026, 11, dec, staff, {}, Z_ONLY_ROTATION, nov);
+  assert.deepEqual(validation.warnings, []);
 });

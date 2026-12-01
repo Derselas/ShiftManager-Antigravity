@@ -33,13 +33,13 @@ const PRESETS: { id: PresetId; title: string; desc: string; rules: Rules }[] = [
     id: "8h-three",
     title: "Ture 8h în 3 schimburi (T1 + T2 + N)",
     desc: "Dimineață 07–15 (T1), După-masă 14–22 (T2), Noapte 22–07 (N8)",
-    rules: { ...RULES_8H_THREE_SHIFTS },
+    rules: { ...RULES_8H_THREE_SHIFTS, strictRotation: true },
   },
   {
     id: "8h-two",
     title: "Ture 8h în 2 schimburi (T1 + T2, fără nopți)",
     desc: "Dimineață 07–15 (T1) și După-masă 14–22 (T2), zile consecutive permise",
-    rules: { ...RULES_8H_TWO_SHIFTS },
+    rules: { ...RULES_8H_TWO_SHIFTS, strictRotation: true },
   },
   {
     id: "8h-day",
@@ -50,9 +50,10 @@ const PRESETS: { id: PresetId; title: string; desc: string; rules: Rules }[] = [
   {
     id: "12h-day",
     title: "Ture 12h (doar Zi Z)",
-    desc: "07–19 fără nopți, fără 2 zile consecutive",
+    desc: "07–19 fără nopți; cu rotație strictă: Z, Z, liber, liber",
     rules: {
       ...RULES_12H_FULL,
+      strictRotation: true,
       hasNights: false,
       nightMin: 0,
       nightMax: 0,
@@ -89,6 +90,10 @@ export function CategoryModal({
   );
   const supportsShortRest = preset === "12h-full";
   const supports8hHoliday = preset === "8h-three" || preset === "8h-two" || preset === "8h-day";
+  const supportsRotation = preset === "8h-three" || preset === "8h-two" || preset === "12h-day";
+  const [strictRot, setStrictRot] = useState<boolean>(
+    initial ? Boolean(initial.rules.strictRotation) : true,
+  );
   const [holidayZ, setHolidayZ] = useState<boolean>(Boolean(initial?.rules.holidayZOvertime));
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -107,6 +112,7 @@ export function CategoryModal({
       rules: {
         ...chosenRules,
         allowShortNightRest: supportsShortRest && allowShortRest,
+        strictRotation: supportsRotation && strictRot,
         holidayZOvertime: supports8hHoliday && holidayZ,
       },
     });
@@ -198,7 +204,11 @@ export function CategoryModal({
                       type="radio"
                       name="preset"
                       checked={preset === p.id}
-                      onChange={() => setPreset(p.id)}
+                      onChange={() => {
+                        setPreset(p.id);
+                        // La schimbarea formatului, rotația strictă pornește activată.
+                        if (p.id !== preset) setStrictRot(true);
+                      }}
                       className="mt-0.5"
                     />
                     <div>
@@ -208,6 +218,26 @@ export function CategoryModal({
                   </label>
                 ))}
               </div>
+              {supportsRotation && (
+                <label className="mt-2 flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 p-2.5 hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={strictRot}
+                    onChange={(e) => setStrictRot(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-blue-600"
+                  />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">Rotație strictă</div>
+                    <div className="text-[11px] text-slate-500">
+                      {preset === "12h-day"
+                        ? "Z, Z, liber, liber, în ciclu continuu (și între luni), persoanele decalate între ele."
+                        : preset === "8h-two"
+                          ? "O săptămână dimineață (T1), o săptămână după-masă (T2), în grupe decalate. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar, recuperat cu R."
+                          : "O săptămână T1, o săptămână T2, o săptămână noapte (N8), în grupe decalate. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar, recuperat cu R."}
+                    </div>
+                  </div>
+                </label>
+              )}
               {supportsShortRest && (
                 <label className="mt-2 flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 p-2.5 hover:bg-slate-50">
                   <input

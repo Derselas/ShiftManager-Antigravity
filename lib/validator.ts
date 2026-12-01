@@ -11,6 +11,7 @@ import {
 } from "./holidays.ts";
 import { computePersonNorm, countMonthWorkingDays } from "./norm.ts";
 import { monthOvertime } from "./overtime.ts";
+import { rotationMode } from "./rotation.ts";
 import {
   isWorkShift,
   restConflicts,
@@ -48,10 +49,16 @@ export function validateSchedule(
   const holidays = holidayMapWithNextYear(year);
   const premiumTable = monthPremiumTable(year, month);
   const monthWorkingDays = countMonthWorkingDays(dates, holidays);
+  // Rotație strictă: acoperirea e dictată de rotație, deci nu se avertizează peste maxim,
+  // nopțile/lună și săptămână nu au limită, iar la „Z Z liber liber” norma nu e țintă fixă.
+  const rotation = rotationMode(rules);
+  const weeklyRotation = rotation === "weekly";
+  const twoOnTwoOff = rotation === "twoOnTwoOff";
   const restOpts = {
     shiftHours: rules.shiftHours,
-    allowConsecutiveDays: rules.allowConsecutiveDays,
+    allowConsecutiveDays: rules.allowConsecutiveDays || Boolean(rotationMode(rules)),
     allowShortNightRest: Boolean(rules.allowShortNightRest) && rules.hasNights,
+    allowConsecutiveNights: weeklyRotation && rules.hasNights,
   };
   const prefix = categoryPrefix ? `[${categoryPrefix}] ` : "";
 
@@ -194,7 +201,7 @@ export function validateSchedule(
       }
     }
 
-    if (rules.hasNights) {
+    if (rules.hasNights && !weeklyRotation) {
       for (const [w, list] of Object.entries(weeks)) {
         if (list.length > rules.weeklyNights) {
           for (const i of list) {
@@ -207,7 +214,7 @@ export function validateSchedule(
       }
     }
 
-    if (diff !== 0) {
+    if (diff !== 0 && !twoOnTwoOff) {
       warnings.push(
         `${prefix}${member.name}: ${diff > 0 ? "depășire" : "lipsă"} de ${Math.abs(diff)}h față de normă`,
       );
@@ -232,9 +239,22 @@ export function validateSchedule(
       Boolean(rules.holidayZOvertime) && is8h && Boolean(holidays[iso(date.getFullYear(), date.getMonth(), date.getDate())]);
     const minT2 = hasAfternoon && !holidayZDay ? (wd ? rules.weekdayAfternoonMin : rules.weekendAfternoonMin) : 0;
     const maxT2 = hasAfternoon && !holidayZDay ? (wd ? rules.weekdayAfternoonMax : rules.weekendAfternoonMax) : 0;
-    const dayOk = d >= minD && d <= maxD;
-    const afternoonOk = !hasAfternoon || (t2 >= minT2 && t2 <= maxT2);
-    const nightOk = !rules.hasNights ? n === 0 : n >= rules.nightMin && n <= rules.nightMax;
+    // Rotație săptămânală: în weekend/sărbători acoperă Z (12h); T2 și noaptea nu se cer.
+    const rotationOffDay = weeklyRotation && !wd;
+    const dayOk = rotation ? d >= minD : d >= minD && d <= maxD;
+    const afternoonOk =
+      !hasAfternoon || rotationOffDay
+        ? true
+        : rotation
+          ? t2 >= minT2
+          : t2 >= minT2 && t2 <= maxT2;
+    const nightOk = !rules.hasNights
+      ? n === 0
+      : rotationOffDay
+        ? true
+        : rotation
+          ? n >= rules.nightMin
+          : n >= rules.nightMin && n <= rules.nightMax;
 
     if (!dayOk) {
       warnings.push(
@@ -277,7 +297,7 @@ export function validateSchedule(
     activePremiums.length > 1
       ? Math.round((Math.max(...activePremiums) - Math.min(...activePremiums)) * 100) / 100
       : 0;
-  if (premiumSpread > 0) {
+  if (premiumSpread > 0 && !rotation) {
     warnings.push(
       `${prefix}Diferență de ${premiumSpread}h între orele de sărbătoare${
         hasPreviousPremium ? " (luna curentă + luna anterioară)" : ""

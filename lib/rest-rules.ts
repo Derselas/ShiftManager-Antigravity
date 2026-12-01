@@ -5,6 +5,8 @@ export interface RestRuleOptions {
   allowConsecutiveDays?: boolean;
   /** Excepție: după N (12h) doar ziua i+1 e obligatoriu liberă; i+2 poate avea tură. */
   allowShortNightRest?: boolean;
+  /** Rotația de noapte (N8): nopți una după alta în aceeași săptămână; tura de zi rămâne interzisă. */
+  allowConsecutiveNights?: boolean;
 }
 
 export function isWorkShift(shift: string | undefined): shift is "Z" | "N" | "T1" | "T2" | "N8" {
@@ -59,8 +61,14 @@ export function restConflicts(
   }
 
   // 8h Night (N8: 22:00-07:00): next day (i+1) must be free of work shifts
-  if (read(index - 1) === "N8") conflicts.add(index - 1);
-  if (shift === "N8" && isWorkShift(read(index + 1))) {
+  if (read(index - 1) === "N8" && !(options.allowConsecutiveNights && shift === "N8")) {
+    conflicts.add(index - 1);
+  }
+  if (
+    shift === "N8" &&
+    isWorkShift(read(index + 1)) &&
+    !(options.allowConsecutiveNights && read(index + 1) === "N8")
+  ) {
     conflicts.add(index + 1);
   }
 
