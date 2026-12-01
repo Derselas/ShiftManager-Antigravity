@@ -777,11 +777,13 @@ test("overtime follows the person's format: T1 person in a 12h category earns 12
     previousOvertime = stats.overtime;
   }
 
-  // T1 lucrat sâmbătă/duminică de o persoană cu program fix luni–vineri = +8h suplimentare
+  // T1 lucrat sâmbătă/duminică de o persoană cu program fix luni–vineri: nu e oră suplimentară
+  // (în weekend se lucrează doar Z), ci depășire de normă semnalată cu avertisment.
   const weekend = { ...base, [shiftKey(person.id, nonWorkdays[0])]: "T1" };
-  const weekendStats = validateSchedule(2026, 11, weekend, staff, prefs, cat.rules).stats[person.id];
-  assert.equal(weekendStats.overtime, 8);
-  assert.equal(weekendStats.diff, 0);
+  const weekendResult = validateSchedule(2026, 11, weekend, staff, prefs, cat.rules);
+  assert.equal(weekendResult.stats[person.id].overtime, 0);
+  assert.equal(weekendResult.stats[person.id].diff, 8);
+  assert.ok(weekendResult.warnings.some((w) => w.includes("doar Z")));
 
   // fără program fix (persoană „ca în categorie” într-o categorie 8h), T1 în weekend rămâne normă
   const free = { ...weekend };

@@ -129,7 +129,7 @@ export function validateSchedule(
     // care lucrează Z în weekend/sărbători câștigă ore suplimentare la fel ca în formatele 8h.
     const overtimeInfo =
       norm.shiftHours === 8
-        ? monthOvertime(schedule, member.id, year, month, pattern?.type === "weekly")
+        ? monthOvertime(schedule, member.id, year, month)
         : { earned: 0, recovered: 0 };
     const diff = total - overtimeInfo.earned - norm.targetHours;
     stats[member.id] = {
@@ -175,6 +175,17 @@ export function validateSchedule(
           warn(k, `${member.name}: este setat(ă) fără nopți (ziua ${i + 1})`);
         }
         (weeks[weekKey(dates[i])] ??= []).push(i);
+      }
+      // Persoanele cu program fix luni–vineri lucrează în weekend și sărbători doar Z (suplimentar).
+      if (
+        pattern?.type === "weekly" &&
+        (s === "T1" || s === "T2" || s === "T3") &&
+        !isWorkday(dates[i], holidays)
+      ) {
+        warn(
+          k,
+          `${member.name}: ${s} în weekend/sărbătoare (ziua ${i + 1}); în aceste zile se lucrează doar Z, ca ore suplimentare`,
+        );
       }
       if (prefs[member.id]?.unavailable.includes(i + 1) && isWorkShift(s)) {
         warn(k, `${member.name} lucrează într-o zi indisponibilă (${i + 1})`);
