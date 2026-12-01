@@ -1,4 +1,4 @@
-# ShiftManager Web
+# ShiftPulse
 
 Aplicație web pentru planificarea turelor medicale (Next.js App Router + Tailwind CSS), unde **fiecare utilizator lucrează privat și local în propriul browser** (`localStorage`), fără conturi și fără interferențe între echipe.
 

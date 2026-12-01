@@ -87,7 +87,7 @@ export function buildShiftIcs(options: IcsOptions): { text: string; eventCount: 
   const lines: string[] = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
-    "PRODID:-//ShiftManager//Program ture//RO",
+    "PRODID:-//ShiftPulse//Program ture//RO",
     "CALSCALE:GREGORIAN",
     "METHOD:PUBLISH",
     `X-WR-CALNAME:${escapeText(`Ture ${staffName}`)}`,
@@ -98,6 +98,7 @@ export function buildShiftIcs(options: IcsOptions): { text: string; eventCount: 
     const shift = schedule[shiftKey(staffId, i)];
     const day = new Date(year, month, i + 1);
     const next = new Date(year, month, i + 2);
+    // UID păstrat din versiunile anterioare: reimportarea actualizează evenimentele existente.
     const uid = `shiftmanager-${staffId}-${year}-${pad(month + 1)}-${pad(i + 1)}@shiftmanager`;
 
     if (shift === "C" || shift === "R") {

@@ -466,5 +466,5 @@ export function parseBackupJson(rawText: string): ImportedBackupResult {
     };
   }
 
-  throw new Error("Fișierul nu este o copie ShiftManager validă");
+  throw new Error("Fișierul nu este o copie ShiftPulse validă");
 }
