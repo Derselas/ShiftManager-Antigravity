@@ -3,6 +3,8 @@ import { shiftKey } from "./types.ts";
 export interface RestRuleOptions {
   shiftHours?: 8 | 12;
   allowConsecutiveDays?: boolean;
+  /** Excepție: după N (12h) doar ziua i+1 e obligatoriu liberă; i+2 poate avea tură. */
+  allowShortNightRest?: boolean;
 }
 
 export function isWorkShift(shift: string | undefined): shift is "Z" | "N" | "T1" | "T2" | "N8" {
@@ -49,6 +51,7 @@ export function restConflicts(
 
   // 12h Night (N: 19:00-07:00): i+1 and i+2 must be free
   for (const offset of [1, 2]) {
+    if (offset === 2 && options.allowShortNightRest) continue;
     if (read(index - offset) === "N") conflicts.add(index - offset);
     if (shift === "N" && isWorkShift(read(index + offset))) {
       conflicts.add(index + offset);
@@ -62,6 +65,23 @@ export function restConflicts(
   }
 
   return [...conflicts];
+}
+
+/**
+ * Zilele (index în lună) în care o tură vine după o noapte N cu o singură zi liberă între ele
+ * (N în ziua i, i+1 liberă, tură în i+2). Numără și excepțiile care încep în luna anterioară.
+ */
+export function shortNightRestDays(
+  read: (index: number) => string | undefined,
+  days: number,
+): number[] {
+  const result: number[] = [];
+  for (let work = 0; work < days; work++) {
+    if (read(work - 2) === "N" && !isWorkShift(read(work - 1)) && isWorkShift(read(work))) {
+      result.push(work);
+    }
+  }
+  return result;
 }
 
 export function staffShiftReader(

@@ -8,7 +8,12 @@ import {
   weekKey,
 } from "./holidays.ts";
 import { computePersonNorm, countMonthWorkingDays } from "./norm.ts";
-import { isWorkShift, restConflicts, staffShiftReader } from "./rest-rules.ts";
+import {
+  isWorkShift,
+  restConflicts,
+  shortNightRestDays,
+  staffShiftReader,
+} from "./rest-rules.ts";
 import {
   shiftKey,
   type Preferences,
@@ -43,6 +48,10 @@ export function generateSchedule(
     shiftHours: rules.shiftHours,
     allowConsecutiveDays: rules.allowConsecutiveDays,
   };
+  // Excepție de repaus după noapte: activă doar în faza finală, pentru completarea normei.
+  const shortRestOpts = { ...restOpts, allowShortNightRest: true };
+  const shortRestEnabled = Boolean(rules.allowShortNightRest) && rules.hasNights;
+  let shortRestPhase = false;
 
   const out: Schedule = { ...pinnedOffDays };
   const norms = staff.map((member) =>
@@ -123,7 +132,12 @@ export function generateSchedule(
   const totalWorked = (p: number) => counts[p].d + counts[p].t2 + counts[p].n;
   const totalDayLike = (p: number) => counts[p].d + counts[p].t2;
 
-  const can = (p: number, di: number, type: WorkShift): boolean => {
+  const can = (
+    p: number,
+    di: number,
+    type: WorkShift,
+    opts: typeof restOpts & { allowShortNightRest?: boolean } = restOpts,
+  ): boolean => {
     if (!personAllowsShift(p, type)) return false;
     const id = staff[p].id;
     if (out[shiftKey(id, di)] || unavailable(p, di)) return false;
@@ -137,7 +151,7 @@ export function generateSchedule(
       }
       if (weekNights >= rules.weeklyNights) return false;
     }
-    return restConflicts(read(p), di, type, restOpts).length === 0;
+    return restConflicts(read(p), di, type, opts).length === 0;
   };
 
   const validPerson = (p: number): boolean => {
@@ -155,8 +169,11 @@ export function generateSchedule(
         weeks[w] = (weeks[w] || 0) + 1;
         if (weeks[w] > rules.weeklyNights) return false;
       }
-      if (restConflicts(reader, i, s, restOpts).length > 0) return false;
+      if (restConflicts(reader, i, s, shortRestPhase ? shortRestOpts : restOpts).length > 0) {
+        return false;
+      }
     }
+    if (shortRestPhase && shortNightRestDays(reader, dates.length).length > 1) return false;
     return true;
   };
 
@@ -476,6 +493,39 @@ export function generateSchedule(
         }
       }
       if (!moved) break;
+    }
+  }
+
+  // Phase 5d: excepție izolată (max 1/lună/persoană) — tură în ziua i+2 după noapte,
+  // doar dacă norma nu s-a putut completa altfel.
+  if (shortRestEnabled) {
+    shortRestPhase = true;
+    for (let p = 0; p < staff.length; p++) {
+      if (personIs8h(p) || totalDayLike(p) >= norms[p].dayTarget) continue;
+      if (shortNightRestDays(read(p), dates.length).length >= 1) continue;
+      const dType = personDayShift(p);
+      const candidates = dates
+        .map((_, i) => i)
+        .filter(
+          (i) =>
+            coverageLoad(i, "day") < dayCap(i) &&
+            can(p, i, dType, shortRestOpts) &&
+            shortNightRestDays(read(p), dates.length).length === 0,
+        )
+        .sort(
+          (a, b) =>
+            coverageLoad(a, "day") - coverageLoad(b, "day") ||
+            premiumTable[dType][a] - premiumTable[dType][b],
+        );
+      for (const di of candidates) {
+        out[shiftKey(staff[p].id, di)] = dType;
+        if (shortNightRestDays(read(p), dates.length).length === 1) {
+          counts[p].d++;
+          counts[p].p += premiumTable[dType][di];
+          break;
+        }
+        delete out[shiftKey(staff[p].id, di)];
+      }
     }
   }
 

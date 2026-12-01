@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { generateForCategories, generateSchedule } from "../lib/generator.ts";
 import { buildPremiumTable, holidayMapWithNextYear, monthDays } from "../lib/holidays.ts";
-import { restConflicts, staffShiftReader } from "../lib/rest-rules.ts";
+import { restConflicts, shortNightRestDays, staffShiftReader } from "../lib/rest-rules.ts";
 import {
   ensureMigratedStorage,
   exportFullBackup,
@@ -184,4 +184,52 @@ test("mixed team supports T1, T2, T1+T2 (no nights), and 8h 3-shift (T1+T2+N8) a
   assert.ok(val.stats[asistenti[1].id].t1 > 0 && val.stats[asistenti[1].id].t2 > 0, "T1T2 person gets both T1 and T2");
   assert.equal(val.stats[asistenti[1].id].n, 0, "T1T2 person gets 0 nights");
   assert.ok(val.stats[asistenti[2].id].n8 > 0, "8h 3-shift person gets N8 (22-07) shifts");
+});
+
+test("short night rest exception: N, 1 free day, then shift is allowed only when enabled", () => {
+  const schedule: Record<string, string> = { "s:0": "N", "s:2": "Z" };
+  const read = staffShiftReader(schedule, {}, {}, "s", 10, 0);
+  const strict = { shiftHours: 12 as const, allowConsecutiveDays: false };
+  assert.deepEqual(restConflicts(read, 2, "Z", strict), [0]);
+  assert.deepEqual(restConflicts(read, 2, "Z", { ...strict, allowShortNightRest: true }), []);
+
+  // Ziua imediat următoare nopții rămâne interzisă chiar și cu excepția (repaus legal minim 12h).
+  const tooSoon: Record<string, string> = { "s:0": "N", "s:1": "Z" };
+  const readSoon = staffShiftReader(tooSoon, {}, {}, "s", 10, 0);
+  assert.deepEqual(
+    restConflicts(readSoon, 1, "Z", { ...strict, allowShortNightRest: true }),
+    [0],
+  );
+  assert.deepEqual(shortNightRestDays(read, 10), [2]);
+});
+
+test("generator uses short night rest at most once per person and only when enabled", () => {
+  const staff = DEFAULT_STAFF.filter((s) => s.categoryId === "cat-asistenti").slice(0, 5);
+  const baseRules = { ...DEFAULT_CATEGORIES[0].rules };
+  const days = monthDays(2026, 11).length;
+
+  const run = (allow: boolean) => {
+    const rules = { ...baseRules, allowShortNightRest: allow };
+    const schedule = generateSchedule(2026, 11, {}, staff, {}, rules);
+    const validation = validateSchedule(2026, 11, schedule, staff, {}, rules);
+    const perPerson = staff.map((member) => {
+      const read = staffShiftReader(schedule, {}, {}, member.id, days, 31);
+      return shortNightRestDays(read, days).length;
+    });
+    return { validation, perPerson };
+  };
+
+  const off = run(false);
+  assert.ok(off.perPerson.every((n) => n === 0), "fără bifă nu există excepții");
+
+  const on = run(true);
+  assert.ok(on.perPerson.every((n) => n <= 1), "maxim o excepție pe persoană");
+  assert.ok(
+    !on.validation.warnings.some((w) => w.includes("excepții de repaus")),
+    "validatorul nu raportează depășirea limitei",
+  );
+  assert.ok(
+    !on.validation.warnings.some((w) => w.includes("după noapte (12h)")),
+    "nu apar conflicte de repaus",
+  );
 });

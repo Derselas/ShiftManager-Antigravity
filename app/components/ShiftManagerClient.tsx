@@ -1143,6 +1143,25 @@ export function ShiftManagerClient() {
                   className="h-4 w-4 accent-blue-600"
                 />
               </label>
+
+              {rulesTargetCategory.rules.shiftHours === 12 && rulesTargetCategory.rules.hasNights && (
+                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    Excepție repaus după noapte (izolat, max 1/lună/persoană, doar pentru normă)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(rulesTargetCategory.rules.allowShortNightRest)}
+                    onChange={(e) =>
+                      handleUpdateCategoryRules(rulesTargetCategory.id, {
+                        ...rulesTargetCategory.rules,
+                        allowShortNightRest: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 shrink-0 accent-blue-600"
+                  />
+                </label>
+              )}
             </div>
 
             {/* Numeric Rules Grid */}
