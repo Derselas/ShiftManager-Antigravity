@@ -1,4 +1,4 @@
-import { supportsStrictRotation } from "./rotation.ts";
+import { supportsStrictRotation, weeklyRotationKinds } from "./rotation.ts";
 export type Shift = "Z" | "N" | "T1" | "T2" | "T3" | "C" | "L" | "R";
 
 export type CategoryColor = "blue" | "green" | "lightblue" | "violet" | "amber" | "rose";
@@ -372,7 +372,13 @@ export function normalizeRules(partial?: Partial<Rules>): Rules {
   merged.allowShortNightRest = merged.shiftHours === 12 && Boolean(merged.allowShortNightRest);
   merged.allowShortDayRest = merged.shiftHours === 12 && Boolean(merged.allowShortDayRest);
   merged.holidayZOvertime = merged.shiftHours === 8 && Boolean(merged.holidayZOvertime);
-  merged.strictRotation = Boolean(merged.strictRotation) && supportsStrictRotation(merged) !== null;
+  // „Doar T1” (8h, o singură tură) pornește cu rotația strictă activată (weekend/sărbători = Z
+  // suplimentar), dacă nu a fost setată explicit.
+  const t1Only = merged.shiftHours === 8 && weeklyRotationKinds(merged).length === 1;
+  merged.strictRotation =
+    merged.strictRotation === undefined
+      ? t1Only
+      : Boolean(merged.strictRotation) && supportsStrictRotation(merged) !== null;
   merged.weekdayAfternoonMin = Number.isFinite(merged.weekdayAfternoonMin)
     ? Math.max(0, merged.weekdayAfternoonMin)
     : 0;

@@ -28,8 +28,10 @@ import {
   DEFAULT_CATEGORIES,
   DEFAULT_STAFF,
   RULES_12H_FULL,
+  RULES_8H_DAY_ONLY,
   RULES_8H_THREE_SHIFTS,
   RULES_8H_TWO_SHIFTS,
+  normalizeRules,
   shiftKey,
   type StaffCategory,
 } from "../lib/types.ts";
@@ -790,4 +792,35 @@ test("overtime follows the person's format: T1 person in a 12h category earns 12
   const rules8h = { ...RULES_8H_TWO_SHIFTS };
   const freeStats = validateSchedule(2026, 11, free, staff, {}, rules8h).stats[person.id];
   assert.equal(freeStats.overtime, 0);
+});
+
+test("8h T1-only: T1 Monday–Friday, weekends and holidays covered by Z overtime (strict by default)", () => {
+  const rules = normalizeRules({ ...RULES_8H_DAY_ONLY });
+  assert.equal(rules.strictRotation, true, "pornește activată dacă nu e setată explicit");
+  assert.equal(normalizeRules({ ...RULES_8H_DAY_ONLY, strictRotation: false }).strictRotation, false);
+
+  const staff = DEFAULT_STAFF.filter((s) => s.categoryId === "cat-ingrijitoare");
+  const dates = monthDays(2026, 11);
+  const holidays = holidayMapWithNextYear(2026);
+  const schedule = generateSchedule(2026, 11, {}, staff, {}, rules);
+  const nonWorkday = (i: number) => {
+    const d = dates[i];
+    return d.getDay() === 0 || d.getDay() === 6 || Boolean(holidays[iso(2026, 11, d.getDate())]);
+  };
+  dates.forEach((_, i) => {
+    const kinds = staff.map((m) => schedule[shiftKey(m.id, i)]);
+    if (nonWorkday(i)) {
+      assert.deepEqual(kinds.filter(Boolean), ["Z"], `ziua ${i + 1}: un singur Z`);
+    } else {
+      assert.ok(kinds.every((k) => k === "T1"), `ziua ${i + 1}: toți pe T1`);
+    }
+  });
+  const validation = validateSchedule(2026, 11, schedule, staff, {}, rules);
+  let overtime = 0;
+  for (const m of staff) {
+    assert.equal(validation.stats[m.id].diff, 0);
+    overtime += validation.stats[m.id].overtime;
+  }
+  assert.equal(overtime, 12 * dates.filter((_, i) => nonWorkday(i)).length);
+  assert.deepEqual(validation.warnings, []);
 });

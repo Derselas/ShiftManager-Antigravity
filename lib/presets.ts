@@ -37,8 +37,8 @@ export const PRESETS: FormatPreset[] = [
   {
     id: "8h-day",
     title: "Program 8h (doar Dimineață T1)",
-    desc: "07–15 fără nopți, zile consecutive permise",
-    rules: { ...RULES_8H_DAY_ONLY },
+    desc: "07–15 luni–vineri, fără nopți; weekend și sărbători doar Z suplimentar",
+    rules: { ...RULES_8H_DAY_ONLY, strictRotation: true },
   },
   {
     id: "12h-day",

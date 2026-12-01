@@ -2,8 +2,9 @@ import type { PreferredShift, Rules } from "./types.ts";
 
 /**
  * Rotație strictă:
- * - "weekly": format 8h cu cel puțin două ture (T1+T2 sau T1+T2+T3): o săptămână T1, următoarea T2,
- *   apoi T3 (dacă există), în grupe decalate. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar.
+ * - "weekly": format 8h (doar T1, T1+T2 sau T1+T2+T3): o săptămână T1, următoarea T2, apoi T3
+ *   (dacă există), în grupe decalate; la „doar T1” toți fac T1 luni–vineri. Weekendurile și
+ *   sărbătorile se acoperă cu Z (12h) suplimentar.
  * - "twoOnTwoOff": format 12h fără nopți („Doar Z”): Z, Z, liber, liber, în ciclu continuu.
  */
 export type RotationMode = "weekly" | "twoOnTwoOff";
@@ -23,7 +24,8 @@ export function weeklyRotationKinds(rules: Rules): RotationShift[] {
 
 /** Formatul permite rotație strictă (independent de bifa activată). */
 export function supportsStrictRotation(rules: Rules): RotationMode | null {
-  if (rules.shiftHours === 8 && weeklyRotationKinds(rules).length >= 2) return "weekly";
+  // 8h: și „doar T1” (o singură tură): T1 luni–vineri, weekend și sărbători doar Z suplimentar.
+  if (rules.shiftHours === 8) return "weekly";
   if (rules.shiftHours === 12 && !rules.hasNights) return "twoOnTwoOff";
   return null;
 }
