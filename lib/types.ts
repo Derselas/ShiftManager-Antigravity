@@ -218,34 +218,58 @@ export const DEFAULT_CATEGORIES: StaffCategory[] = [
   },
 ];
 
-export const DEFAULT_STAFF_NAMES = [
-  "Camelia",
-  "Erika Bock",
-  "Eniko",
-  "Maria",
-  "Katalin",
-  "Maier",
-  "Raul",
-  "Erica Pop",
-];
-
+/** Persoane implicite, cu denumiri generice (id → nume). */
 export const DEFAULT_STAFF: StaffMember[] = [
-  ...DEFAULT_STAFF_NAMES.map((name, i) => ({
+  ...Array.from({ length: 8 }, (_, i) => ({
     id: `staff-${i + 1}`,
-    name,
+    name: `Asistent ${i + 1}`,
     categoryId: "cat-asistenti",
   })),
-  { id: "staff-inf-1", name: "Ioana M.", categoryId: "cat-infirmiere" },
-  { id: "staff-inf-2", name: "Vasile B.", categoryId: "cat-infirmiere" },
-  { id: "staff-inf-3", name: "Elena D.", categoryId: "cat-infirmiere" },
-  { id: "staff-inf-4", name: "Marius P.", categoryId: "cat-infirmiere" },
-  { id: "staff-inf-5", name: "Doina S.", categoryId: "cat-infirmiere" },
-  { id: "staff-ing-1", name: "Rodica C.", categoryId: "cat-ingrijitoare" },
-  { id: "staff-ing-2", name: "Livia T.", categoryId: "cat-ingrijitoare" },
-  { id: "staff-ing-3", name: "Mariana V.", categoryId: "cat-ingrijitoare" },
-  { id: "staff-ing-4", name: "Ana G.", categoryId: "cat-ingrijitoare" },
-  { id: "staff-ing-5", name: "Simona R.", categoryId: "cat-ingrijitoare" },
+  { id: "staff-inf-1", name: "Infirmier 1", categoryId: "cat-infirmiere" },
+  { id: "staff-inf-2", name: "Infirmier 2", categoryId: "cat-infirmiere" },
+  { id: "staff-inf-3", name: "Infirmier 3", categoryId: "cat-infirmiere" },
+  { id: "staff-inf-4", name: "Brancardier 1", categoryId: "cat-infirmiere" },
+  { id: "staff-inf-5", name: "Brancardier 2", categoryId: "cat-infirmiere" },
+  ...Array.from({ length: 5 }, (_, i) => ({
+    id: `staff-ing-${i + 1}`,
+    name: `Îngrijitoare de curățenie ${i + 1}`,
+    categoryId: "cat-ingrijitoare",
+  })),
 ];
+
+/**
+ * Numele implicite folosite în versiunile anterioare (id → nume vechi).
+ * Servesc doar la migrarea automată către denumirile generice: se redenumește o persoană
+ * doar dacă numele ei este încă exact cel implicit vechi.
+ */
+const LEGACY_DEFAULT_NAMES: Record<string, string> = {
+  "staff-1": "Camelia",
+  "staff-2": "Erika Bock",
+  "staff-3": "Eniko",
+  "staff-4": "Maria",
+  "staff-5": "Katalin",
+  "staff-6": "Maier",
+  "staff-7": "Raul",
+  "staff-8": "Erica Pop",
+  "staff-inf-1": "Ioana M.",
+  "staff-inf-2": "Vasile B.",
+  "staff-inf-3": "Elena D.",
+  "staff-inf-4": "Marius P.",
+  "staff-inf-5": "Doina S.",
+  "staff-ing-1": "Rodica C.",
+  "staff-ing-2": "Livia T.",
+  "staff-ing-3": "Mariana V.",
+  "staff-ing-4": "Ana G.",
+  "staff-ing-5": "Simona R.",
+};
+
+export function migrateLegacyDefaultNames(staff: StaffMember[]): StaffMember[] {
+  return staff.map((m) => {
+    if (LEGACY_DEFAULT_NAMES[m.id] !== m.name) return m;
+    const replacement = DEFAULT_STAFF.find((d) => d.id === m.id);
+    return replacement ? { ...m, name: replacement.name } : m;
+  });
+}
 
 export const EMPTY_PREFERENCE: Preference = {
   unavailable: [],

@@ -1,6 +1,7 @@
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_STAFF,
+  migrateLegacyDefaultNames,
   monthKey,
   normalizeRules,
   shiftKey,
@@ -103,7 +104,7 @@ export function normalizeStaffList(
   defaultCategoryId = DEFAULT_CATEGORIES[0].id,
 ): StaffMember[] {
   if (!Array.isArray(raw) || raw.length === 0) return DEFAULT_STAFF;
-  return raw
+  const parsed = raw
     .map((entry, i): StaffMember | null => {
       if (typeof entry === "string") {
         return { id: `staff-${i + 1}`, name: entry, categoryId: defaultCategoryId };
@@ -125,6 +126,7 @@ export function normalizeStaffList(
       return null;
     })
     .filter((x): x is StaffMember => x !== null);
+  return migrateLegacyDefaultNames(parsed);
 }
 
 export function migrateScheduleKeys(
