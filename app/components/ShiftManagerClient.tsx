@@ -43,6 +43,7 @@ import {
 } from "@/lib/types";
 import { validateSchedule } from "@/lib/validator";
 import { APP_AUTHOR, APP_VERSION } from "@/lib/version";
+import { buildShiftIcs, icsFileName } from "@/lib/ics";
 import { CategoryModal } from "./CategoryModal";
 
 interface DialogState {
@@ -579,6 +580,22 @@ export function ShiftManagerClient() {
       "text/csv;charset=utf-8",
     );
     setStatus("Export Excel (CSV) descărcat");
+  };
+
+  const handleExportIcs = (member: StaffMember) => {
+    const { text, eventCount } = buildShiftIcs({
+      staffId: member.id,
+      staffName: member.name,
+      year,
+      month,
+      schedule,
+    });
+    if (eventCount === 0) {
+      setStatus(`${member.name} nu are ture în ${MONTHS[month]} ${year}`);
+      return;
+    }
+    downloadFile(icsFileName(member.name, year, month), text, "text/calendar;charset=utf-8");
+    setStatus(`Calendar .ics descărcat pentru ${member.name} (${eventCount} evenimente)`);
   };
 
   const handleImportBackup = (e: ChangeEvent<HTMLInputElement>) => {
@@ -1519,6 +1536,15 @@ export function ShiftManagerClient() {
                                 {initials || "?"}
                               </span>
                               {member.name}
+                              <button
+                                type="button"
+                                title={`Descarcă programul lui ${member.name} (.ics) pentru calendar`}
+                                aria-label={`Descarcă calendarul .ics pentru ${member.name}`}
+                                onClick={() => handleExportIcs(member)}
+                                className="ml-1.5 inline-grid h-6 w-6 place-items-center rounded-md border border-slate-200 bg-white align-middle text-[11px] text-slate-500 hover:border-blue-400 hover:text-blue-700"
+                              >
+                                📅
+                              </button>
                             </th>
 
                             {dates.map((d, i) => {

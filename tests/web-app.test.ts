@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { generateForCategories, generateSchedule } from "../lib/generator.ts";
 import { buildPremiumTable, holidayMapWithNextYear, monthDays } from "../lib/holidays.ts";
+import { buildShiftIcs, icsFileName } from "../lib/ics.ts";
 import { restConflicts, shortNightRestDays, staffShiftReader } from "../lib/rest-rules.ts";
 import {
   ensureMigratedStorage,
@@ -232,4 +233,38 @@ test("generator uses short night rest at most once per person and only when enab
     !on.validation.warnings.some((w) => w.includes("după noapte (12h)")),
     "nu apar conflicte de repaus",
   );
+});
+
+test("ICS export: shifts, overnight end date, leave as all-day, stable UIDs, escaping", () => {
+  const schedule = {
+    "p1:0": "Z",
+    "p1:1": "N",
+    "p1:4": "T2",
+    "p1:6": "C",
+    "p2:2": "Z",
+  } as const;
+  const now = new Date(Date.UTC(2026, 11, 1, 10, 0, 0));
+  const { text, eventCount } = buildShiftIcs({
+    staffId: "p1",
+    staffName: "Ana, Maria; Pop",
+    year: 2026,
+    month: 11,
+    schedule: { ...schedule },
+    now,
+  });
+  assert.equal(eventCount, 4, "doar tura persoanei, fără ale colegilor");
+  assert.ok(text.startsWith("BEGIN:VCALENDAR\r\n") && text.endsWith("END:VCALENDAR\r\n"));
+  assert.ok(text.includes("DTSTART:20261201T070000\r\nDTEND:20261201T190000"));
+  assert.ok(
+    text.includes("DTSTART:20261202T190000\r\nDTEND:20261203T070000"),
+    "noaptea se termină în ziua următoare",
+  );
+  assert.ok(text.includes("DTSTART;VALUE=DATE:20261207\r\nDTEND;VALUE=DATE:20261208"));
+  assert.ok(text.includes("UID:shiftmanager-p1-2026-12-02@shiftmanager"));
+  assert.ok(text.includes("X-WR-CALNAME:Ture Ana\\, Maria\; Pop"));
+  assert.ok(text.includes("DTSTAMP:20261201T100000Z"));
+  for (const line of text.split("\r\n")) {
+    assert.ok(new TextEncoder().encode(line).length <= 75, `linie prea lungă: ${line}`);
+  }
+  assert.equal(icsFileName("Ștefan Ionescu", 2026, 11), "Ture-Stefan-Ionescu-2026-12.ics");
 });
