@@ -31,7 +31,7 @@ const PRESETS: { id: PresetId; title: string; desc: string; rules: Rules }[] = [
   {
     id: "8h-three",
     title: "Ture 8h în 3 schimburi (T1 + T2 + N)",
-    desc: "Dimineață 07–15 (T1), După-masă 15–23 (T2), Noapte 23–07 (N)",
+    desc: "Dimineață 07–15 (T1), După-masă 14–22 (T2), Noapte 22–07 (N8)",
     rules: { ...RULES_8H_THREE_SHIFTS },
   },
   {

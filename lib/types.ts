@@ -15,7 +15,7 @@ export interface Rules {
   weekdayDayMax: number;
   weekendDayMin: number;
   weekendDayMax: number;
-  /** Used in 8h mode for După-masă (T2, 15:00–23:00) */
+  /** Used in 8h mode for După-masă (T2, 14:00–22:00) */
   weekdayAfternoonMin: number;
   weekdayAfternoonMax: number;
   weekendAfternoonMin: number;
