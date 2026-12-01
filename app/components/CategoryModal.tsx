@@ -64,25 +64,27 @@ export function CategoryModal({
 }: CategoryModalProps) {
   const [name, setName] = useState(initial?.name ?? "");
   const [color, setColor] = useState<CategoryColor>(initial?.color ?? "blue");
-  const [preset, setPreset] = useState<PresetId>(
-    initial
-      ? initial.rules.shiftHours === 8
-        ? initial.rules.hasNights || initial.rules.weekdayAfternoonMax > 0
-          ? "8h-three"
-          : "8h-day"
-        : initial.rules.hasNights
-          ? "12h-full"
-          : "12h-day"
-      : "12h-full",
-  );
+  const initialPreset: PresetId = initial
+    ? initial.rules.shiftHours === 8
+      ? initial.rules.hasNights || initial.rules.weekdayAfternoonMax > 0
+        ? "8h-three"
+        : "8h-day"
+      : initial.rules.hasNights
+        ? "12h-full"
+        : "12h-day"
+    : "12h-full";
+  const [preset, setPreset] = useState<PresetId>(initialPreset);
+  const formatChanged = Boolean(initial) && preset !== initialPreset;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) return;
-    const chosenRules = initial
-      ? initial.rules
-      : PRESETS.find((p) => p.id === preset)?.rules ?? { ...RULES_12H_FULL };
+    // La editare, regulile personalizate se păstrează dacă formatul nu a fost schimbat.
+    const chosenRules =
+      initial && !formatChanged
+        ? initial.rules
+        : PRESETS.find((p) => p.id === preset)?.rules ?? { ...RULES_12H_FULL };
     onSave({
       id: initial?.id,
       name: trimmed,
@@ -157,10 +159,11 @@ export function CategoryModal({
             </div>
           </div>
 
-          {!initial && (
-            <div>
+          <div>
               <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                Tip program inițial (editabil ulterior din „Reguli”)
+                {initial
+                  ? "Formatul de lucru al categoriei"
+                  : "Format de lucru (reglabil ulterior din „Reguli”)"}
               </label>
               <div className="space-y-2">
                 {PRESETS.map((p) => (
@@ -186,8 +189,14 @@ export function CategoryModal({
                   </label>
                 ))}
               </div>
-            </div>
-          )}
+              {formatChanged && (
+                <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                  Schimbarea formatului resetează regulile de acoperire la valorile standard ale
+                  formatului ales. Turele deja puse în grafic nu se șterg: regenerează graficul
+                  categoriei. Preferințele individuale ale persoanelor rămân neschimbate.
+                </p>
+              )}
+          </div>
         </div>
 
         <div className="mt-6 flex items-center justify-between gap-2">

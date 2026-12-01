@@ -441,7 +441,9 @@ export function ShiftManagerClient() {
     if (payload.id) {
       setCategories((prev) =>
         prev.map((c) =>
-          c.id === payload.id ? { ...c, name: payload.name, color: payload.color } : c,
+          c.id === payload.id
+            ? { ...c, name: payload.name, color: payload.color, rules: normalizeRules(payload.rules) }
+            : c,
         ),
       );
       setStatus(`Categoria „${payload.name}” actualizată`);
