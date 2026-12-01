@@ -5,6 +5,8 @@ export interface RestRuleOptions {
   allowConsecutiveDays?: boolean;
   /** Excepție: după N (12h) doar ziua i+1 e obligatoriu liberă; i+2 poate avea tură. */
   allowShortNightRest?: boolean;
+  /** Excepție: după Z (12h) se poate lucra Z și a doua zi (Z Z consecutiv). */
+  allowShortDayRest?: boolean;
   /** Rotația de noapte (T3): nopți una după alta în aceeași săptămână; tura de zi rămâne interzisă. */
   allowConsecutiveNights?: boolean;
 }
@@ -38,7 +40,7 @@ export function restConflicts(
   const conflicts = new Set<number>();
 
   // 12h Day shift (Z): no consecutive Z->Z unless explicitly allowed
-  if (shift === "Z" && !options.allowConsecutiveDays) {
+  if (shift === "Z" && !options.allowConsecutiveDays && !options.allowShortDayRest) {
     if (read(index - 1) === "Z") conflicts.add(index - 1);
     if (read(index + 1) === "Z") conflicts.add(index + 1);
   }
@@ -88,6 +90,21 @@ export function shortNightRestDays(
     if (read(work - 2) === "N" && !isWorkShift(read(work - 1)) && isWorkShift(read(work))) {
       result.push(work);
     }
+  }
+  return result;
+}
+
+/**
+ * Zilele (index în lună) în care o tură Z vine imediat după o altă tură Z (Z Z consecutiv).
+ * Numără și cazul în care prima tură Z e în ultima zi a lunii anterioare.
+ */
+export function shortDayRestDays(
+  read: (index: number) => string | undefined,
+  days: number,
+): number[] {
+  const result: number[] = [];
+  for (let day = 0; day < days; day++) {
+    if (read(day) === "Z" && read(day - 1) === "Z") result.push(day);
   }
   return result;
 }

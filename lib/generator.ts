@@ -19,6 +19,7 @@ import { personPatterns, placePatterns } from "./rotation-generator.ts";
 import {
   isWorkShift,
   restConflicts,
+  shortDayRestDays,
   shortNightRestDays,
   staffShiftReader,
 } from "./rest-rules.ts";
@@ -79,6 +80,15 @@ function generateScheduleOnce(
   // Excepție de repaus după noapte: activă doar în faza finală, pentru completarea normei.
   const shortRestOpts = { ...restOpts, allowShortNightRest: true };
   const shortRestEnabled = Boolean(rules.allowShortNightRest) && rules.hasNights;
+  // Excepție după Z (Z Z consecutiv): doar la 12h, unde Z consecutive sunt altfel interzise.
+  const shortDayOpts = { ...restOpts, allowShortDayRest: true };
+  const shortDayEnabled =
+    Boolean(rules.allowShortDayRest) && rules.shiftHours === 12 && !rules.allowConsecutiveDays;
+  const lenientOpts = {
+    ...restOpts,
+    allowShortNightRest: shortRestEnabled,
+    allowShortDayRest: shortDayEnabled,
+  };
   let shortRestPhase = false;
 
   const out: Schedule = { ...pinnedOffDays };
@@ -174,7 +184,7 @@ function generateScheduleOnce(
     p: number,
     di: number,
     type: WorkShift,
-    opts: typeof restOpts & { allowShortNightRest?: boolean } = restOpts,
+    opts: typeof restOpts & { allowShortNightRest?: boolean; allowShortDayRest?: boolean } = restOpts,
   ): boolean => {
     if (fixed[p] || !personAllowsShift(p, type)) return false;
     const id = staff[p].id;
@@ -211,11 +221,16 @@ function generateScheduleOnce(
         weeks[w] = (weeks[w] || 0) + 1;
         if (weeks[w] > rules.weeklyNights) return false;
       }
-      if (restConflicts(reader, i, s, shortRestPhase ? shortRestOpts : restOpts).length > 0) {
+      if (restConflicts(reader, i, s, shortRestPhase ? lenientOpts : restOpts).length > 0) {
         return false;
       }
     }
-    if (shortRestPhase && shortNightRestDays(reader, dates.length).length > 1) return false;
+    if (shortRestPhase && shortRestEnabled && shortNightRestDays(reader, dates.length).length > 1) {
+      return false;
+    }
+    if (shortRestPhase && shortDayEnabled && shortDayRestDays(reader, dates.length).length > 1) {
+      return false;
+    }
     return true;
   };
 
@@ -582,8 +597,8 @@ function generateScheduleOnce(
 
   // Phase 5d: excepție izolată (max 1/lună/persoană) — tură în ziua i+2 după noapte,
   // doar dacă norma nu s-a putut completa altfel.
+  if (shortRestEnabled || shortDayEnabled) shortRestPhase = true;
   if (shortRestEnabled) {
-    shortRestPhase = true;
     for (let p = 0; p < staff.length; p++) {
       if (personIs8h(p) || totalDayLike(p) >= norms[p].dayTarget) continue;
       if (shortNightRestDays(read(p), dates.length).length >= 1) continue;
@@ -606,6 +621,37 @@ function generateScheduleOnce(
         if (shortNightRestDays(read(p), dates.length).length === 1) {
           counts[p].d++;
           counts[p].p += premiumTable[dType][di];
+          break;
+        }
+        delete out[shiftKey(staff[p].id, di)];
+      }
+    }
+  }
+
+  // Phase 5e: excepție izolată (max 1/lună/persoană) — Z chiar în ziua de după o tură Z,
+  // doar dacă norma nu s-a putut completa altfel.
+  if (shortDayEnabled) {
+    for (let p = 0; p < staff.length; p++) {
+      if (fixed[p] || personIs8h(p) || totalDayLike(p) >= norms[p].dayTarget) continue;
+      if (shortDayRestDays(read(p), dates.length).length >= 1) continue;
+      const candidates = dates
+        .map((_, i) => i)
+        .filter(
+          (i) =>
+            coverageLoad(i, "day") < dayCap(i) &&
+            can(p, i, "Z", shortDayOpts) &&
+            shortDayRestDays(read(p), dates.length).length === 0,
+        )
+        .sort(
+          (a, b) =>
+            coverageLoad(a, "day") - coverageLoad(b, "day") ||
+            premiumTable.Z[a] - premiumTable.Z[b],
+        );
+      for (const di of candidates) {
+        out[shiftKey(staff[p].id, di)] = "Z";
+        if (shortDayRestDays(read(p), dates.length).length === 1) {
+          counts[p].d++;
+          counts[p].p += premiumTable.Z[di];
           break;
         }
         delete out[shiftKey(staff[p].id, di)];

@@ -16,7 +16,7 @@ import { buildGroups } from "../lib/groups.ts";
 import { computePersonNorm } from "../lib/norm.ts";
 import { locationRulesFromPreset } from "../lib/presets.ts";
 import { holidayDayIndexes, monthOvertime } from "../lib/overtime.ts";
-import { restConflicts, shortNightRestDays, staffShiftReader } from "../lib/rest-rules.ts";
+import { restConflicts, shortDayRestDays, shortNightRestDays, staffShiftReader } from "../lib/rest-rules.ts";
 import {
   ensureMigratedStorage,
   exportFullBackup,
@@ -705,4 +705,48 @@ test("work points scenario: Punct A with 2 people (Z Z liber liber) and Punct B 
     previous = schedule;
   }
   assert.equal(coverageGaps, 0, "Punct B: minim 1 de zi și 1 noapte în fiecare zi, în toate lunile");
+});
+
+test("short day rest exception: Z after Z is allowed only when enabled, and counted", () => {
+  const schedule: Record<string, string> = { "s:0": "Z", "s:1": "Z" };
+  const read = staffShiftReader(schedule, {}, {}, "s", 10, 0);
+  const strict = { shiftHours: 12 as const, allowConsecutiveDays: false };
+  assert.deepEqual(restConflicts(read, 1, "Z", strict), [0]);
+  assert.deepEqual(restConflicts(read, 1, "Z", { ...strict, allowShortDayRest: true }), []);
+  assert.deepEqual(shortDayRestDays(read, 10), [1]);
+  // trei Z la rând = două excepții
+  const three = staffShiftReader({ "s:0": "Z", "s:1": "Z", "s:2": "Z" }, {}, {}, "s", 10, 0);
+  assert.deepEqual(shortDayRestDays(three, 10), [1, 2]);
+});
+
+test("generator uses Z after Z at most once per person per month, only when enabled, and completes more of the norm", () => {
+  const staff = DEFAULT_STAFF.slice(0, 7);
+  const base = locationRulesFromPreset("12h-full");
+  const days = (month: number) => monthDays(2026, month).length;
+  const run = (allow: boolean) => {
+    const rules = { ...base, allowShortDayRest: allow };
+    let missing = 0;
+    let exceptions = 0;
+    let previous: Record<string, string> = {};
+    for (let month = 0; month < 6; month++) {
+      const schedule = generateSchedule(2026, month, {}, staff, {}, rules, previous);
+      const validation = validateSchedule(2026, month, schedule, staff, {}, rules, previous);
+      assert.ok(!validation.warnings.some((w) => w.includes("excepții de repaus după tura de zi")));
+      assert.ok(!validation.warnings.some((w) => w.includes("după noapte")));
+      for (const m of staff) {
+        missing += Math.max(0, -validation.stats[m.id].diff);
+        const read = staffShiftReader(schedule, previous, {}, m.id, days(month), new Date(2026, month, 0).getDate());
+        const count = shortDayRestDays(read, days(month)).length;
+        assert.ok(count <= 1, `${m.name}, luna ${month + 1}: ${count} excepții`);
+        exceptions += count;
+      }
+      previous = schedule;
+    }
+    return { missing, exceptions };
+  };
+  const off = run(false);
+  const on = run(true);
+  assert.equal(off.exceptions, 0, "fără bifă nu există Z Z");
+  assert.ok(on.exceptions > 0, "cu bifă se folosește excepția");
+  assert.ok(on.missing < off.missing, `mai puține lipsuri de normă (${on.missing}h față de ${off.missing}h)`);
 });
