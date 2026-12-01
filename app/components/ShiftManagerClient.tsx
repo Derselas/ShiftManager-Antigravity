@@ -282,6 +282,13 @@ export function ShiftManagerClient() {
     [visibleCategories, staff, prefs],
   );
 
+  // Poziția fiecărei persoane în grupul ei (punct de lucru sau categorie), pentru butoanele ↑ ↓.
+  const groupPositionByStaff = useMemo(() => {
+    const map = new Map<string, { group: (typeof groups)[number]; index: number }>();
+    for (const g of groups) g.staff.forEach((m, index) => map.set(m.id, { group: g, index }));
+    return map;
+  }, [groups]);
+
   const validationsByGroup = useMemo(() => {
     const map: Record<string, ValidationResult> = {};
     for (const g of groups) {
@@ -638,6 +645,23 @@ export function ShiftManagerClient() {
     );
   };
 
+  // Alternativa tactilă la drag-and-drop: mută o persoană cu o poziție în sus (-1) sau în jos (1).
+  const handleNudgeStaff = (id: string, direction: -1 | 1) => {
+    const position = groupPositionByStaff.get(id);
+    const neighbor = position?.group.staff[position.index + direction];
+    if (!position || !neighbor) return;
+    const result = moveStaff(staff, prefs, id, {
+      staffId: neighbor.id,
+      after: direction > 0,
+      categoryId: position.group.category.id,
+      locationId: position.group.location?.id,
+    });
+    if (!result) return;
+    setStaff(result.staff);
+    setPrefs(result.prefs);
+    setStatus(`${staff.find((m) => m.id === id)?.name ?? "Persoana"} mutată ${direction < 0 ? "în sus" : "în jos"}`);
+  };
+
   const handleChangeStaffCategory = (id: string, categoryId: string) => {
     setStaff((s) => s.map((m) => (m.id === id ? { ...m, categoryId } : m)));
     // Punctul de lucru aparține categoriei: la schimbarea categoriei se alege din nou.
@@ -941,7 +965,7 @@ export function ShiftManagerClient() {
 
       <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-5 sm:px-8">
         {/* Month Nav & Primary Actions */}
-        <section className="mb-4 flex flex-wrap items-center justify-between gap-4">
+        <section className="no-print mb-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -1183,13 +1207,46 @@ export function ShiftManagerClient() {
                       <option value="T1T2">T1 + T2 (rotație săptămânală)</option>
                       <option value="8h">T1 + T2 + T3 (rotație săptămânală, noapte)</option>
                     </select>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveStaff(member)}
-                      className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
-                    >
-                      Șterge
-                    </button>
+                    <div className="flex items-center gap-1">
+                      {(() => {
+                        const position = groupPositionByStaff.get(member.id);
+                        const isFirst = !position || position.index === 0;
+                        const isLast = !position || position.index === position.group.staff.length - 1;
+                        const nudgeClass =
+                          "grid h-8 w-8 place-items-center rounded-lg border border-slate-200 bg-white text-sm font-bold text-slate-600 hover:border-blue-400 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:border-slate-200 disabled:hover:text-slate-600";
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isFirst}
+                              onClick={() => handleNudgeStaff(member.id, -1)}
+                              title="Mută în sus"
+                              aria-label={`Mută ${member.name} în sus`}
+                              className={nudgeClass}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isLast}
+                              onClick={() => handleNudgeStaff(member.id, 1)}
+                              title="Mută în jos"
+                              aria-label={`Mută ${member.name} în jos`}
+                              className={nudgeClass}
+                            >
+                              ↓
+                            </button>
+                          </>
+                        );
+                      })()}
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveStaff(member)}
+                        className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                      >
+                        Șterge
+                      </button>
+                    </div>
                   </div>
                 );
               })}
@@ -1532,7 +1589,7 @@ export function ShiftManagerClient() {
         )}
 
         {/* Summary Cards */}
-        <section className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <section className="no-print mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
             <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-blue-50 text-base text-blue-600">
               ☀
@@ -1619,6 +1676,25 @@ export function ShiftManagerClient() {
 
         {/* Unified / Per-Category Calendar Table */}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          {/* Antet pentru tipărire (spital): titlu, lună, secție de completat */}
+          <div className="print-only mb-2 flex items-end justify-between gap-6 border-b border-slate-400 pb-1.5">
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Program de lucru
+              </div>
+              <div className="text-lg font-extrabold text-slate-900">
+                {MONTHS[month]} {year}
+              </div>
+              <div className="text-[10px] text-slate-600">
+                {activeCategory ? activeCategory.name : "Toate categoriile"} · {workingDays} zile
+                lucrătoare
+              </div>
+            </div>
+            <div className="text-[11px] text-slate-700">
+              Secția: ______________________________
+            </div>
+          </div>
+
           {/* Quick-Paint Universal Shift Bar + Legend */}
           <div className="no-print flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-slate-50/70 px-4 py-2 text-[11px]">
             <span className="mr-1 font-bold text-slate-500">Selectare rapidă:</span>
@@ -1870,7 +1946,7 @@ export function ShiftManagerClient() {
                               title="Trage numele ca să reordonezi sau să muți persoana în alt punct sau altă categorie"
                               className="sticky left-0 z-10 cursor-grab border-b border-r border-slate-200 bg-white px-3 py-2 text-left font-semibold text-slate-800 active:cursor-grabbing">
                               <span
-                                className={`mr-2 inline-grid h-7 w-7 place-items-center rounded-lg text-[10px] font-extrabold ${catTheme.avatar}`}
+                                className={`no-print mr-2 inline-grid h-7 w-7 place-items-center rounded-lg text-[10px] font-extrabold ${catTheme.avatar}`}
                               >
                                 {initials || "?"}
                               </span>
@@ -1880,7 +1956,7 @@ export function ShiftManagerClient() {
                                 title={`Descarcă programul lui ${member.name} (.ics) pentru calendar`}
                                 aria-label={`Descarcă calendarul .ics pentru ${member.name}`}
                                 onClick={() => handleExportIcs(member)}
-                                className="ml-1.5 inline-grid h-6 w-6 place-items-center rounded-md border border-slate-200 bg-white align-middle text-[11px] text-slate-500 hover:border-blue-400 hover:text-blue-700"
+                                className="no-print ml-1.5 inline-grid h-6 w-6 place-items-center rounded-md border border-slate-200 bg-white align-middle text-[11px] text-slate-500 hover:border-blue-400 hover:text-blue-700"
                               >
                                 📅
                               </button>
@@ -2087,6 +2163,22 @@ export function ShiftManagerClient() {
                 })}
               </tbody>
             </table>
+          </div>
+
+          {/* Subsol pentru tipărire: legendă scurtă și semnături */}
+          <div className="print-only mt-3 text-[9px] text-slate-700">
+            <div className="mb-3">
+              <b>Legendă:</b> Z 07–19 · N 19–07 · T1 07–15 · T2 14–22 · T3 22–07 · C concediu · L liber ·
+              R liber compensator
+            </div>
+            <div className="flex justify-between gap-6 text-[11px]">
+              <span>Întocmit: ______________________</span>
+              <span>Aprobat: ______________________</span>
+              <span>Data: ______________</span>
+            </div>
+            <div className="mt-2 text-right text-[8px] text-slate-400">
+              ShiftPulse v{APP_VERSION}
+            </div>
           </div>
         </section>
 
