@@ -16,6 +16,7 @@ import { buildGroups } from "../lib/groups.ts";
 import { computePersonNorm } from "../lib/norm.ts";
 import { locationRulesFromPreset } from "../lib/presets.ts";
 import { holidayDayIndexes, monthOvertime } from "../lib/overtime.ts";
+import { rotationMode } from "../lib/rotation.ts";
 import { restConflicts, shortDayRestDays, shortNightRestDays, staffShiftReader } from "../lib/rest-rules.ts";
 import {
   ensureMigratedStorage,
@@ -797,12 +798,14 @@ test("overtime follows the person's format: T1 person in a 12h category earns 12
 test("8h T1-only: T1 Monday–Friday, weekends and holidays covered by Z overtime (strict by default)", () => {
   const rules = normalizeRules({ ...RULES_8H_DAY_ONLY });
   assert.equal(rules.strictRotation, true, "pornește activată dacă nu e setată explicit");
-  assert.equal(normalizeRules({ ...RULES_8H_DAY_ONLY, strictRotation: false }).strictRotation, false);
+  // Chiar dacă o categorie salvată are rotația strictă „oprită”, la doar-T1 regula rămâne activă.
+  const savedOff = normalizeRules({ ...RULES_8H_DAY_ONLY, strictRotation: false });
+  assert.equal(rotationMode(savedOff), "weekly");
 
   const staff = DEFAULT_STAFF.filter((s) => s.categoryId === "cat-ingrijitoare");
   const dates = monthDays(2026, 11);
   const holidays = holidayMapWithNextYear(2026);
-  const schedule = generateSchedule(2026, 11, {}, staff, {}, rules);
+  const schedule = generateSchedule(2026, 11, {}, staff, {}, savedOff);
   const nonWorkday = (i: number) => {
     const d = dates[i];
     return d.getDay() === 0 || d.getDay() === 6 || Boolean(holidays[iso(2026, 11, d.getDate())]);
