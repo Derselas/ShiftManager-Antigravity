@@ -16,6 +16,7 @@ import {
   isWorkShift,
   restConflicts,
   shiftDurationHours,
+  shortDayRestDays,
   shortNightRestDays,
   staffShiftReader,
 } from "./rest-rules.ts";
@@ -58,6 +59,11 @@ export function validateSchedule(
     shiftHours: rules.shiftHours,
     allowConsecutiveDays: rules.allowConsecutiveDays || Boolean(rotationMode(rules)),
     allowShortNightRest: Boolean(rules.allowShortNightRest) && rules.hasNights,
+    allowShortDayRest:
+      Boolean(rules.allowShortDayRest) &&
+      rules.shiftHours === 12 &&
+      !rules.allowConsecutiveDays &&
+      !rotation,
     allowConsecutiveNights: weeklyRotation && rules.hasNights,
   };
   const prefix = categoryPrefix ? `[${categoryPrefix}] ` : "";
@@ -206,6 +212,18 @@ export function validateSchedule(
           warn(
             shiftKey(member.id, day),
             `${member.name}: ${shortDays.length} excepții de repaus după noapte (maxim 1 pe lună), ziua ${day + 1}`,
+          );
+        }
+      }
+    }
+
+    if (restOpts.allowShortDayRest) {
+      const dayExceptions = shortDayRestDays(reader, dates.length);
+      if (dayExceptions.length > 1) {
+        for (const day of dayExceptions) {
+          warn(
+            shiftKey(member.id, day),
+            `${member.name}: ${dayExceptions.length} excepții de repaus după tura de zi (maxim 1 pe lună), ziua ${day + 1}`,
           );
         }
       }

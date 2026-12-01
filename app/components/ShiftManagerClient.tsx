@@ -1328,6 +1328,26 @@ export function ShiftManagerClient() {
                 </label>
               )}
 
+              {rulesTarget.rules.shiftHours === 12 && !rulesTarget.rules.allowConsecutiveDays && (
+                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    Excepție repaus după tura de zi (Z Z, izolat, max 1/lună/persoană, doar pentru
+                    normă)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(rulesTarget.rules.allowShortDayRest)}
+                    onChange={(e) =>
+                      handleUpdateTargetRules(rulesTarget, {
+                        ...rulesTarget.rules,
+                        allowShortDayRest: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 shrink-0 accent-blue-600"
+                  />
+                </label>
+              )}
+
               {rulesTarget.rules.shiftHours === 12 && rulesTarget.rules.hasNights && (
                 <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
                   <span className="font-semibold text-slate-700">

@@ -13,6 +13,11 @@ export interface Rules {
    */
   allowShortNightRest?: boolean;
   /**
+   * 12h (fără Z consecutive): permite, izolat (max 1/lună/persoană), o tură Z chiar în ziua de după
+   * o altă tură Z (Z Z). Folosită doar pentru completarea normei.
+   */
+  allowShortDayRest?: boolean;
+  /**
    * Formate 8h: în zilele de sărbătoare legală se lucrează Z (12h), în rotație între persoane.
    * Orele din aceste ture sunt suplimentare (nu consumă norma) și se recuperează cu zile „R”.
    */
@@ -365,6 +370,7 @@ export function normalizeRules(partial?: Partial<Rules>): Rules {
   merged.hasNights = Boolean(merged.hasNights);
   merged.allowConsecutiveDays = Boolean(merged.allowConsecutiveDays);
   merged.allowShortNightRest = merged.shiftHours === 12 && Boolean(merged.allowShortNightRest);
+  merged.allowShortDayRest = merged.shiftHours === 12 && Boolean(merged.allowShortDayRest);
   merged.holidayZOvertime = merged.shiftHours === 8 && Boolean(merged.holidayZOvertime);
   merged.strictRotation = Boolean(merged.strictRotation) && supportsStrictRotation(merged) !== null;
   merged.weekdayAfternoonMin = Number.isFinite(merged.weekdayAfternoonMin)

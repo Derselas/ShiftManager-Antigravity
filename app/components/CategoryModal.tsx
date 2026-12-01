@@ -47,6 +47,10 @@ export function CategoryModal({
   const [strictRot, setStrictRot] = useState<boolean>(
     initial ? Boolean(initial.rules.strictRotation) : true,
   );
+  const [allowShortDay, setAllowShortDay] = useState<boolean>(
+    Boolean(initial?.rules.allowShortDayRest),
+  );
+  const supportsShortDay = preset === "12h-full" || (preset === "12h-day" && !strictRot);
   const [holidayZ, setHolidayZ] = useState<boolean>(Boolean(initial?.rules.holidayZOvertime));
 
   // Puncte de lucru: aceeași categorie, în locuri cu formate diferite (ex. A: doar Z, B: Z + N).
@@ -114,6 +118,7 @@ export function CategoryModal({
       rules: {
         ...chosenRules,
         allowShortNightRest: supportsShortRest && allowShortRest,
+        allowShortDayRest: supportsShortDay && allowShortDay,
         strictRotation: supportsRotation && strictRot,
         holidayZOvertime: supports8hHoliday && holidayZ,
       },
@@ -344,6 +349,25 @@ export function CategoryModal({
                     <div className="text-[11px] text-slate-500">
                       Doar pentru completarea normei: o tură în a doua zi după noapte (1 zi liberă
                       în loc de 2), maxim o dată pe lună pentru fiecare persoană.
+                    </div>
+                  </div>
+                </label>
+              )}
+              {supportsShortDay && (
+                <label className="mt-2 flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 p-2.5 hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={allowShortDay}
+                    onChange={(e) => setAllowShortDay(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-blue-600"
+                  />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Permite excepție de repaus după tura de zi (izolat)
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Doar pentru completarea normei: o tură Z chiar în ziua de după o altă tură Z
+                      (Z Z), maxim o dată pe lună pentru fiecare persoană.
                     </div>
                   </div>
                 </label>
