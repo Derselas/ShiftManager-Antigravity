@@ -48,7 +48,7 @@ import { buildShiftIcs, icsFileName } from "@/lib/ics";
 import { buildGroups, rulesForStaff, staffLocation } from "@/lib/groups";
 import { effectivePersonShiftHours } from "@/lib/norm";
 import { monthOvertime } from "@/lib/overtime";
-import { personPattern, supportsStrictRotation } from "@/lib/rotation";
+import { supportsStrictRotation } from "@/lib/rotation";
 import { CategoryModal } from "./CategoryModal";
 
 interface DialogState {
@@ -309,18 +309,10 @@ export function ShiftManagerClient() {
     const earned: Record<string, number> = {};
     const recovered: Record<string, number> = {};
     // Se judecă după formatul persoanei: un T1 dintr-o categorie de 12h câștigă tot ore suplimentare.
-    const weekdayPattern = new Map<string, boolean>();
     const eligible = staff.filter((m) => {
       const cat = staffCategoryMap.get(m.categoryId);
       if (!cat) return false;
-      const rules = rulesForStaff(cat, prefs[m.id]);
-      const pref = prefs[m.id];
-      if (effectivePersonShiftHours(rules, pref) !== 8) return false;
-      weekdayPattern.set(
-        m.id,
-        personPattern(rules, pref?.preferredShift ?? "any")?.type === "weekly",
-      );
-      return true;
+      return effectivePersonShiftHours(rulesForStaff(cat, prefs[m.id]), prefs[m.id]) === 8;
     });
     if (eligible.length === 0) return { earned, recovered };
     for (let back = 1; back <= 24; back++) {
@@ -333,7 +325,7 @@ export function ShiftManagerClient() {
       }
       if (Object.keys(data).length === 0) continue;
       for (const m of eligible) {
-        const o = monthOvertime(data, m.id, d.getFullYear(), d.getMonth(), weekdayPattern.get(m.id));
+        const o = monthOvertime(data, m.id, d.getFullYear(), d.getMonth());
         earned[m.id] = (earned[m.id] ?? 0) + o.earned;
         recovered[m.id] = (recovered[m.id] ?? 0) + o.recovered;
       }
@@ -664,6 +656,7 @@ export function ShiftManagerClient() {
         "Nopți",
         "Concedii",
         "Ore sărbătoare",
+        "Ore suplimentare",
       ],
       ...visibleCategories.flatMap((cat) =>
         staff
@@ -680,6 +673,7 @@ export function ShiftManagerClient() {
               String(s?.n ?? 0),
               String(s?.c ?? 0),
               String(s?.premium ?? 0),
+              String(s?.overtime ?? 0),
             ];
           }),
       ),
@@ -1880,14 +1874,24 @@ export function ShiftManagerClient() {
                               title={s ? `Normă: ${s.targetHours}h` : ""}
                             >
                               <div className="font-bold text-slate-800">{s?.total ?? 0}h</div>
-                              <div
-                                className={`text-[10px] ${
-                                  s && s.diff !== 0 ? "font-bold text-rose-600" : "text-slate-400"
-                                }`}
-                              >
-                                {s && s.diff > 0 ? "+" : ""}
-                                {s?.diff ?? 0}h
-                              </div>
+                              {s && s.overtime > 0 && (
+                                <div
+                                  className="text-[10px] font-bold text-rose-600"
+                                  title="Ore suplimentare (Z în weekend sau sărbători), de recuperat cu zile R"
+                                >
+                                  +{s.overtime}h supl.
+                                </div>
+                              )}
+                              {(!s || s.overtime === 0 || s.diff !== 0) && (
+                                <div
+                                  className={`text-[10px] ${
+                                    s && s.diff !== 0 ? "font-bold text-rose-600" : "text-slate-400"
+                                  }`}
+                                >
+                                  {s && s.diff > 0 ? "+" : ""}
+                                  {s?.diff ?? 0}h
+                                </div>
+                              )}
                             </td>
                             <td className="border-b border-r border-slate-100 bg-slate-50/60 px-1.5 font-bold">
                               {group.rules.hasNights ? (

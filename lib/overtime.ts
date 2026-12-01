@@ -14,9 +14,6 @@ export function holidayDayIndexes(year: number, month: number): number[] {
     .filter((i) => i >= 0);
 }
 
-/** Ore suplimentare pentru o tură T1/T2/T3 lucrată în weekend sau sărbătoare de o persoană cu program fix luni–vineri. */
-export const WEEKEND_T_SHIFT_HOURS = 8;
-
 export interface MonthOvertime {
   earned: number;
   recovered: number;
@@ -31,8 +28,6 @@ export function monthOvertime(
   staffId: string,
   year: number,
   month: number,
-  /** Persoană cu program fix luni–vineri: și T1/T2/T3 lucrat în weekend/sărbătoare e suplimentar. */
-  weekdayPattern = false,
 ): MonthOvertime {
   const holidays = holidayMapWithNextYear(year);
   let earned = 0;
@@ -41,12 +36,6 @@ export function monthOvertime(
     const code = schedule[shiftKey(staffId, i)];
     if (code === "Z" && !isWorkday(d, holidays)) {
       earned += HOLIDAY_Z_HOURS;
-    } else if (
-      weekdayPattern &&
-      (code === "T1" || code === "T2" || code === "T3") &&
-      !isWorkday(d, holidays)
-    ) {
-      earned += WEEKEND_T_SHIFT_HOURS;
     } else if (code === "R" && isWorkday(d, holidays)) {
       recovered += RECOVERY_DAY_HOURS;
     }
