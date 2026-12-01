@@ -11,6 +11,7 @@ import {
   isWorkShift,
   restConflicts,
   shiftDurationHours,
+  shortNightRestDays,
   staffShiftReader,
 } from "./rest-rules.ts";
 import {
@@ -46,6 +47,7 @@ export function validateSchedule(
   const restOpts = {
     shiftHours: rules.shiftHours,
     allowConsecutiveDays: rules.allowConsecutiveDays,
+    allowShortNightRest: Boolean(rules.allowShortNightRest) && rules.hasNights,
   };
   const prefix = categoryPrefix ? `[${categoryPrefix}] ` : "";
 
@@ -151,7 +153,9 @@ export function validateSchedule(
         warn(
           k,
           is12hNight
-            ? `${member.name}: după noapte (12h), ziua ieșirii și următoarea trebuie libere (conflict ${i + 1} / ${otherDate})`
+            ? restOpts.allowShortNightRest
+              ? `${member.name}: după noapte (12h), ziua ieșirii trebuie liberă (conflict ${i + 1} / ${otherDate})`
+              : `${member.name}: după noapte (12h), ziua ieșirii și următoarea trebuie libere (conflict ${i + 1} / ${otherDate})`
             : is8hNight
               ? `${member.name}: după noapte 22–07 (N8), ziua următoare trebuie liberă (${i + 1} / ${otherDate})`
               : t2ToMorning
@@ -160,6 +164,18 @@ export function validateSchedule(
         );
         if (other >= 0 && other < dates.length) {
           (cellWarnings[shiftKey(member.id, other)] ??= []).push("Repaus insuficient");
+        }
+      }
+    }
+
+    if (restOpts.allowShortNightRest) {
+      const shortDays = shortNightRestDays(reader, dates.length);
+      if (shortDays.length > 1) {
+        for (const day of shortDays) {
+          warn(
+            shiftKey(member.id, day),
+            `${member.name}: ${shortDays.length} excepții de repaus după noapte (maxim 1 pe lună), ziua ${day + 1}`,
+          );
         }
       }
     }

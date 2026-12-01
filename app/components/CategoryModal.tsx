@@ -75,6 +75,10 @@ export function CategoryModal({
     : "12h-full";
   const [preset, setPreset] = useState<PresetId>(initialPreset);
   const formatChanged = Boolean(initial) && preset !== initialPreset;
+  const [allowShortRest, setAllowShortRest] = useState<boolean>(
+    Boolean(initial?.rules.allowShortNightRest),
+  );
+  const supportsShortRest = preset === "12h-full";
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -89,7 +93,7 @@ export function CategoryModal({
       id: initial?.id,
       name: trimmed,
       color,
-      rules: { ...chosenRules },
+      rules: { ...chosenRules, allowShortNightRest: supportsShortRest && allowShortRest },
     });
     onClose();
   };
@@ -189,6 +193,25 @@ export function CategoryModal({
                   </label>
                 ))}
               </div>
+              {supportsShortRest && (
+                <label className="mt-2 flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 p-2.5 hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={allowShortRest}
+                    onChange={(e) => setAllowShortRest(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-blue-600"
+                  />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Permite excepție de repaus după noapte (izolat)
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Doar pentru completarea normei: o tură în a doua zi după noapte (1 zi liberă
+                      în loc de 2), maxim o dată pe lună pentru fiecare persoană.
+                    </div>
+                  </div>
+                </label>
+              )}
               {formatChanged && (
                 <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
                   Schimbarea formatului resetează regulile de acoperire la valorile standard ale

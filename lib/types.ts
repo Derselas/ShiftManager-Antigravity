@@ -6,6 +6,11 @@ export interface Rules {
   shiftHours: 8 | 12;
   hasNights: boolean;
   allowConsecutiveDays: boolean;
+  /**
+   * 12h: permite, izolat (max 1/lună/persoană), o tură în ziua i+2 după o noapte (N),
+   * adică doar 1 zi liberă în loc de 2. Folosită doar pentru completarea normei.
+   */
+  allowShortNightRest?: boolean;
   weekdayDayMin: number;
   weekdayDayMax: number;
   weekendDayMin: number;
@@ -276,6 +281,7 @@ export function normalizeRules(partial?: Partial<Rules>): Rules {
   merged.shiftHours = merged.shiftHours === 8 ? 8 : 12;
   merged.hasNights = Boolean(merged.hasNights);
   merged.allowConsecutiveDays = Boolean(merged.allowConsecutiveDays);
+  merged.allowShortNightRest = merged.shiftHours === 12 && Boolean(merged.allowShortNightRest);
   merged.weekdayAfternoonMin = Number.isFinite(merged.weekdayAfternoonMin)
     ? Math.max(0, merged.weekdayAfternoonMin)
     : 0;
