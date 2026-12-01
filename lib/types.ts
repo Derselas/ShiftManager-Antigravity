@@ -177,6 +177,24 @@ export const RULES_8H_THREE_SHIFTS: Rules = {
   weeklyNights: 2,
 };
 
+export const RULES_8H_TWO_SHIFTS: Rules = {
+  shiftHours: 8,
+  hasNights: false,
+  allowConsecutiveDays: true,
+  weekdayDayMin: 1,
+  weekdayDayMax: 4,
+  weekendDayMin: 1,
+  weekendDayMax: 2,
+  weekdayAfternoonMin: 1,
+  weekdayAfternoonMax: 4,
+  weekendAfternoonMin: 1,
+  weekendAfternoonMax: 2,
+  nightMin: 0,
+  nightMax: 0,
+  monthlyNights: 0,
+  weeklyNights: 0,
+};
+
 export const RULES_8H_DAY_ONLY: Rules = {
   shiftHours: 8,
   hasNights: false,

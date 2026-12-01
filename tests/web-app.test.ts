@@ -22,6 +22,7 @@ import {
   DEFAULT_CATEGORIES,
   DEFAULT_STAFF,
   RULES_8H_THREE_SHIFTS,
+  RULES_8H_TWO_SHIFTS,
   shiftKey,
 } from "../lib/types.ts";
 import { validateSchedule } from "../lib/validator.ts";
@@ -336,4 +337,16 @@ test("default staff use generic names; legacy default names migrate, custom name
     result.map((m) => m.name),
     ["Asistent 1", "Nume schimbat de utilizator", "Brancardier 1", "Îngrijitoare de curățenie 3", "Camelia"],
   );
+});
+
+test("8h two-shift format (T1 + T2, no nights) generates only T1/T2 and fills the norm", () => {
+  const staff = DEFAULT_STAFF.slice(0, 5);
+  for (const month of [0, 3, 11]) {
+    const schedule = generateSchedule(2026, month, {}, staff, {}, RULES_8H_TWO_SHIFTS);
+    const kinds = new Set(Object.values(schedule));
+    assert.deepEqual([...kinds].sort(), ["T1", "T2"]);
+    const validation = validateSchedule(2026, month, schedule, staff, {}, RULES_8H_TWO_SHIFTS);
+    for (const m of staff) assert.equal(validation.stats[m.id].diff, 0);
+    assert.ok(!validation.warnings.some((w) => w.includes("repaus")));
+  }
 });

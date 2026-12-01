@@ -6,6 +6,7 @@ import {
   RULES_12H_FULL,
   RULES_8H_DAY_ONLY,
   RULES_8H_THREE_SHIFTS,
+  RULES_8H_TWO_SHIFTS,
   type CategoryColor,
   type Rules,
   type StaffCategory,
@@ -19,7 +20,7 @@ interface CategoryModalProps {
   onClose: () => void;
 }
 
-type PresetId = "12h-full" | "8h-three" | "8h-day" | "12h-day";
+type PresetId = "12h-full" | "8h-three" | "8h-two" | "8h-day" | "12h-day";
 
 const PRESETS: { id: PresetId; title: string; desc: string; rules: Rules }[] = [
   {
@@ -33,6 +34,12 @@ const PRESETS: { id: PresetId; title: string; desc: string; rules: Rules }[] = [
     title: "Ture 8h în 3 schimburi (T1 + T2 + N)",
     desc: "Dimineață 07–15 (T1), După-masă 14–22 (T2), Noapte 22–07 (N8)",
     rules: { ...RULES_8H_THREE_SHIFTS },
+  },
+  {
+    id: "8h-two",
+    title: "Ture 8h în 2 schimburi (T1 + T2, fără nopți)",
+    desc: "Dimineață 07–15 (T1) și După-masă 14–22 (T2), zile consecutive permise",
+    rules: { ...RULES_8H_TWO_SHIFTS },
   },
   {
     id: "8h-day",
@@ -66,9 +73,11 @@ export function CategoryModal({
   const [color, setColor] = useState<CategoryColor>(initial?.color ?? "blue");
   const initialPreset: PresetId = initial
     ? initial.rules.shiftHours === 8
-      ? initial.rules.hasNights || initial.rules.weekdayAfternoonMax > 0
+      ? initial.rules.hasNights
         ? "8h-three"
-        : "8h-day"
+        : initial.rules.weekdayAfternoonMax > 0 || initial.rules.weekendAfternoonMax > 0
+          ? "8h-two"
+          : "8h-day"
       : initial.rules.hasNights
         ? "12h-full"
         : "12h-day"
