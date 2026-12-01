@@ -17,6 +17,7 @@ import { computePersonNorm } from "../lib/norm.ts";
 import { locationRulesFromPreset } from "../lib/presets.ts";
 import { holidayDayIndexes, monthOvertime } from "../lib/overtime.ts";
 import { rotationMode } from "../lib/rotation.ts";
+import { MAX_COVERAGE_VALUE, setRuleValue } from "../lib/rules-edit.ts";
 import { moveStaff } from "../lib/staff-move.ts";
 import { restConflicts, shortDayRestDays, shortNightRestDays, staffShiftReader } from "../lib/rest-rules.ts";
 import {
@@ -35,6 +36,7 @@ import {
   RULES_8H_TWO_SHIFTS,
   normalizeRules,
   shiftKey,
+  type Schedule,
   type StaffCategory,
 } from "../lib/types.ts";
 import { validateSchedule } from "../lib/validator.ts";
@@ -76,7 +78,8 @@ test("generates Z for 12h categories and preserves L (liber) without reducing mo
     {},
   );
   const elapsed = performance.now() - t0;
-  assert.ok(elapsed < 400, `Expected <400ms for all 3 categories, got ${elapsed.toFixed(1)}ms`);
+  // Prag larg: doar prinde regresii mari (de obicei ~60 ms); nu depinde de viteza calculatorului de CI.
+  assert.ok(elapsed < 1500, `Expected <1500ms for all 3 categories, got ${elapsed.toFixed(1)}ms`);
 
   assert.equal(schedule[liberKey1], "L");
   assert.equal(schedule[liberKey2], "L");
@@ -316,7 +319,7 @@ test("ICS export: shifts, overnight end date, leave as all-day, stable UIDs, esc
   );
   assert.ok(text.includes("DTSTART;VALUE=DATE:20261207\r\nDTEND;VALUE=DATE:20261208"));
   assert.ok(text.includes("UID:shiftmanager-p1-2026-12-02@shiftmanager"));
-  assert.ok(text.includes("X-WR-CALNAME:Ture Ana\\, Maria\; Pop"));
+  assert.ok(text.includes("X-WR-CALNAME:Ture Ana\\, Maria\\; Pop"));
   assert.ok(text.includes("DTSTAMP:20261201T100000Z"));
   for (const line of text.split("\r\n")) {
     assert.ok(new TextEncoder().encode(line).length <= 75, `linie prea lungă: ${line}`);
@@ -731,7 +734,7 @@ test("generator uses Z after Z at most once per person per month, only when enab
     const rules = { ...base, allowShortDayRest: allow };
     let missing = 0;
     let exceptions = 0;
-    let previous: Record<string, string> = {};
+    let previous: Schedule = {};
     for (let month = 0; month < 6; month++) {
       const schedule = generateSchedule(2026, month, {}, staff, {}, rules, previous);
       const validation = validateSchedule(2026, month, schedule, staff, {}, rules, previous);
@@ -762,7 +765,7 @@ test("overtime follows the person's format: T1 person in a 12h category earns 12
   const prefs = { [person.id]: { unavailable: [], preferred: [], preferredShift: "T1" as const } };
   const dates = monthDays(2026, 11);
   const holidays = holidayMapWithNextYear(2026);
-  const base: Record<string, string> = {};
+  const base: Schedule = {};
   const nonWorkdays: number[] = [];
   dates.forEach((d, i) => {
     const workday = d.getDay() > 0 && d.getDay() < 6 && !holidays[iso(2026, 11, d.getDate())];
@@ -772,7 +775,7 @@ test("overtime follows the person's format: T1 person in a 12h category earns 12
 
   let previousOvertime = -1;
   for (const k of [0, 1, 2, 3]) {
-    const schedule = { ...base };
+    const schedule: Schedule = { ...base };
     nonWorkdays.slice(0, k).forEach((i) => (schedule[shiftKey(person.id, i)] = "Z"));
     const stats = validateSchedule(2026, 11, schedule, staff, prefs, cat.rules).stats[person.id];
     assert.equal(stats.overtime, 12 * k, `${k} Z → ${12 * k}h suplimentare`);
@@ -783,14 +786,14 @@ test("overtime follows the person's format: T1 person in a 12h category earns 12
 
   // T1 lucrat sâmbătă/duminică de o persoană cu program fix luni–vineri: nu e oră suplimentară
   // (în weekend se lucrează doar Z), ci depășire de normă semnalată cu avertisment.
-  const weekend = { ...base, [shiftKey(person.id, nonWorkdays[0])]: "T1" };
+  const weekend: Schedule = { ...base, [shiftKey(person.id, nonWorkdays[0])]: "T1" };
   const weekendResult = validateSchedule(2026, 11, weekend, staff, prefs, cat.rules);
   assert.equal(weekendResult.stats[person.id].overtime, 0);
   assert.equal(weekendResult.stats[person.id].diff, 8);
   assert.ok(weekendResult.warnings.some((w) => w.includes("doar Z")));
 
   // fără program fix (persoană „ca în categorie” într-o categorie 8h), T1 în weekend rămâne normă
-  const free = { ...weekend };
+  const free: Schedule = { ...weekend };
   const rules8h = { ...RULES_8H_TWO_SHIFTS };
   const freeStats = validateSchedule(2026, 11, free, staff, {}, rules8h).stats[person.id];
   assert.equal(freeStats.overtime, 0);
@@ -865,4 +868,40 @@ test("moveStaff: reorder, move to another point, move to another category (reset
   // fără schimbare
   assert.equal(moveStaff(staff, prefs, "a", { staffId: "a", categoryId: "c1" }), null);
   assert.equal(moveStaff(staff, prefs, "a", { staffId: "b", after: false, categoryId: "c1", locationId: "P1" }), null);
+});
+
+test("no false 'short day rest' warnings for a person on Z Z liber liber", () => {
+  const staff = DEFAULT_STAFF.filter((s) => s.categoryId === "cat-asistenti");
+  const rules = { ...RULES_12H_FULL, allowShortDayRest: true };
+  const prefs = {
+    [staff[0].id]: { unavailable: [], preferred: [], preferredShift: "Z" as const },
+  };
+  const schedule = generateSchedule(2026, 11, {}, staff, prefs, rules);
+  const validation = validateSchedule(2026, 11, schedule, staff, prefs, rules);
+  assert.deepEqual(
+    validation.warnings.filter((w) => w.includes("excepții de repaus")),
+    [],
+  );
+});
+
+test("rules editing keeps min <= max and clamps values", () => {
+  const base = { ...RULES_12H_FULL, weekdayDayMin: 2, weekdayDayMax: 3, nightMin: 1, nightMax: 2 };
+  assert.equal(setRuleValue(base, "weekdayDayMin", 5).weekdayDayMax, 5, "minimul ridică maximul");
+  assert.equal(setRuleValue(base, "weekdayDayMax", 1).weekdayDayMin, 1, "maximul coboară minimul");
+  assert.equal(setRuleValue(base, "nightMax", 0).nightMin, 0);
+  assert.equal(setRuleValue(base, "weekdayDayMax", 999).weekdayDayMax, MAX_COVERAGE_VALUE);
+  assert.equal(setRuleValue(base, "weekdayDayMin", -4).weekdayDayMin, 0);
+  // reguli salvate/importate cu min > max se corectează la normalizare
+  const fixed = normalizeRules({ ...base, weekendDayMin: 4, weekendDayMax: 1 });
+  assert.ok(fixed.weekendDayMax >= fixed.weekendDayMin);
+});
+
+test("backup import ignores invalid month keys (only months 0-11 are valid)", () => {
+  const storage = new MemoryStorage();
+  const { categories, staff } = ensureMigratedStorage(storage);
+  const empty = { schedule: {}, prefs: {}, versions: [] };
+  const backup = JSON.parse(JSON.stringify(exportFullBackup(storage, categories, staff, 2026, 10, empty)));
+  backup.months = { "2026-10": empty, "2026-11": empty, "2026-12": empty, "2026-99": empty };
+  const parsed = parseBackupJson(JSON.stringify(backup));
+  assert.deepEqual(Object.keys(parsed.importedMonths).sort(), ["2026-10", "2026-11"]);
 });

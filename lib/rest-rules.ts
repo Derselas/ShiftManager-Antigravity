@@ -117,9 +117,11 @@ export function staffShiftReader(
   days: number,
   previousDays: number,
 ): (index: number) => string | undefined {
+  // Cheile se calculează o singură dată pe zi (citirile sunt foarte frecvente în generator).
+  const keys: string[] = [];
   return (index: number) => {
     if (index < 0) return previous[shiftKey(staffId, previousDays + index)];
     if (index >= days) return following[shiftKey(staffId, index - days)];
-    return schedule[shiftKey(staffId, index)];
+    return schedule[(keys[index] ??= shiftKey(staffId, index))];
   };
 }

@@ -46,6 +46,7 @@ import { validateSchedule } from "@/lib/validator";
 import { APP_AUTHOR, APP_VERSION } from "@/lib/version";
 import { buildShiftIcs, icsFileName } from "@/lib/ics";
 import { buildGroups, rulesForStaff, staffLocation } from "@/lib/groups";
+import { MAX_COVERAGE_VALUE, setRuleValue } from "@/lib/rules-edit";
 import { moveStaff, type StaffMoveTarget } from "@/lib/staff-move";
 import { effectivePersonShiftHours } from "@/lib/norm";
 import { monthOvertime } from "@/lib/overtime";
@@ -125,6 +126,10 @@ export function ShiftManagerClient() {
 
   const fileRef = useRef<HTMLInputElement>(null);
   const hydratedGlobalRef = useRef(false);
+  // Luna se încarcă după ce personalul a fost citit din memorie, nu la fiecare schimbare a listei
+  // (redenumire, adăugare, mutare): altfel s-ar goli Undo și s-ar suprascrie modificările nesalvate.
+  const [hydrated, setHydrated] = useState(false);
+  const staffRef = useRef<StaffMember[]>(DEFAULT_STAFF);
   const loadedMonthRef = useRef<string | null>(null);
   const activeMonthId = monthKey(year, month);
 
@@ -190,17 +195,25 @@ export function ShiftManagerClient() {
     } catch {
       // Fallback to defaults
     }
+    setHydrated(true);
     const timer = setTimeout(() => {
       hydratedGlobalRef.current = true;
     }, 0);
     return () => clearTimeout(timer);
   }, []);
 
+  // Ține la zi lista curentă de persoane pentru încărcarea lunii (declarat înaintea ei).
+  useEffect(() => {
+    staffRef.current = staff;
+  }, [staff]);
+
   // Load selected month + adjacent months from browser localStorage
   useEffect(() => {
+    if (!hydrated) return;
+    const members = staffRef.current;
     loadedMonthRef.current = null;
     try {
-      const current = loadMonthData(localStorage, year, month, staff);
+      const current = loadMonthData(localStorage, year, month, members);
       setSchedule(current.schedule);
       setVersions(current.versions);
 
@@ -210,7 +223,7 @@ export function ShiftManagerClient() {
         localStorage,
         prevDate.getFullYear(),
         prevDate.getMonth(),
-        staff,
+        members,
       );
       const previous = previousData.schedule;
       // Punctul de lucru se păstrează de la o lună la alta, până îl schimbi.
@@ -225,7 +238,7 @@ export function ShiftManagerClient() {
         localStorage,
         nextDate.getFullYear(),
         nextDate.getMonth(),
-        staff,
+        members,
       ).schedule;
       setAdjacent({ previous, following });
     } catch {
@@ -240,7 +253,7 @@ export function ShiftManagerClient() {
       loadedMonthRef.current = activeMonthId;
     }, 0);
     return () => clearTimeout(timer);
-  }, [year, month, activeMonthId, staff]);
+  }, [year, month, activeMonthId, hydrated]);
 
   // Persist current month
   useEffect(() => {
@@ -615,13 +628,6 @@ export function ShiftManagerClient() {
     if (!id) return;
     const result = moveStaff(staff, prefs, id, target);
     if (!result) return;
-    // Schimbarea listei de persoane reîncarcă luna din memorie: salvăm întâi preferințele noi
-    // (punctul de lucru), ca să nu fie suprascrise de reîncărcare.
-    try {
-      saveMonthData(localStorage, year, month, { schedule, prefs: result.prefs, versions });
-    } catch {
-      setStatus("Eroare la salvarea locală");
-    }
     setStaff(result.staff);
     setPrefs(result.prefs);
     const member = staff.find((m) => m.id === id);
@@ -732,44 +738,55 @@ export function ShiftManagerClient() {
     setStatus(`Calendar .ics descărcat pentru ${member.name} (${eventCount} evenimente)`);
   };
 
+  const applyImport = (result: ReturnType<typeof parseBackupJson>) => {
+    saveCategoriesAndStaff(localStorage, result.categories, result.staff);
+    for (const [mKey, data] of Object.entries(result.importedMonths)) {
+      const [yStr, mStr] = mKey.split("-");
+      saveMonthData(localStorage, Number(yStr), Number(mStr), data);
+    }
+    setCategories(result.categories);
+    setStaff(result.staff);
+    setActivePage("all");
+    const targetId = monthKey(result.targetYear, result.targetMonth);
+    const importedActive = result.importedMonths[targetId];
+    const label = `Backup importat (${result.monthCount} ${result.monthCount === 1 ? "lună" : "luni"})`;
+    if (result.targetYear === year && result.targetMonth === month && importedActive) {
+      commit(importedActive.schedule, label);
+      setPrefs(importedActive.prefs);
+      setVersions(importedActive.versions);
+    } else {
+      setYear(result.targetYear);
+      setMonth(result.targetMonth);
+      setStatus(label);
+    }
+  };
+
   const handleImportBackup = (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
     const reader = new FileReader();
     reader.onload = () => {
+      let result: ReturnType<typeof parseBackupJson>;
       try {
-        const result = parseBackupJson(String(reader.result));
-        saveCategoriesAndStaff(localStorage, result.categories, result.staff);
-        for (const [mKey, data] of Object.entries(result.importedMonths)) {
-          const [yStr, mStr] = mKey.split("-");
-          saveMonthData(localStorage, Number(yStr), Number(mStr), data);
-        }
-        setCategories(result.categories);
-        setStaff(result.staff);
-        setActivePage("all");
-        const targetId = monthKey(result.targetYear, result.targetMonth);
-        const importedActive = result.importedMonths[targetId];
-        if (result.targetYear === year && result.targetMonth === month && importedActive) {
-          commit(
-            importedActive.schedule,
-            `Backup importat (${result.monthCount} ${result.monthCount === 1 ? "lună" : "luni"})`,
-          );
-          setPrefs(importedActive.prefs);
-          setVersions(importedActive.versions);
-        } else {
-          setYear(result.targetYear);
-          setMonth(result.targetMonth);
-          setStatus(
-            `Backup importat (${result.monthCount} ${result.monthCount === 1 ? "lună" : "luni"})`,
-          );
-        }
+        result = parseBackupJson(String(reader.result));
       } catch {
         setDialog({
           title: "Import eșuat",
           message: "Fișierul selectat nu este o copie ShiftPulse validă (v2, v3 sau v4).",
           infoOnly: true,
         });
+        return;
       }
+      // Importul suprascrie categoriile, personalul și lunile din fișier: cerem confirmarea.
+      setDialog({
+        title: "Importă backup",
+        message: `Fișierul conține ${result.categories.length} categorii, ${result.staff.length} persoane și ${result.monthCount} ${
+          result.monthCount === 1 ? "lună" : "luni"
+        }. Importul înlocuiește categoriile și personalul curente, plus lunile din fișier. Dacă vrei să păstrezi datele de acum, fă întâi „Backup complet JSON”. Continui?`,
+        confirmLabel: "Importă",
+        danger: true,
+        onConfirm: () => applyImport(result),
+      });
     };
     reader.readAsText(f);
     e.target.value = "";
@@ -1420,16 +1437,15 @@ export function ShiftManagerClient() {
                     <input
                       type="number"
                       min={0}
-                      max={15}
+                      max={MAX_COVERAGE_VALUE}
                       disabled={disabled}
                       value={Number(rulesTarget.rules[key])}
                       onChange={(e) => {
                         const v = Number.parseInt(e.target.value, 10);
-                        const clamped = Number.isNaN(v) ? 0 : Math.max(0, Math.min(15, v));
-                        handleUpdateTargetRules(rulesTarget, {
-                          ...rulesTarget.rules,
-                          [key]: clamped,
-                        });
+                        handleUpdateTargetRules(
+                          rulesTarget,
+                          setRuleValue(rulesTarget.rules, key, Number.isNaN(v) ? 0 : v),
+                        );
                       }}
                       className="w-14 rounded-md border border-slate-200 px-2 py-1 text-center font-bold text-slate-900"
                     />

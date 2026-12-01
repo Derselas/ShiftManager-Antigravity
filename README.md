@@ -10,7 +10,7 @@ După activarea **Settings → Pages → Source: GitHub Actions**, aplicația se
 
 ## Funcționalități
 
-- Generare rapidă (~20 ms) a turelor cu regula de repaus v1.1 (după noapte: ziua ieșirii și următoarea libere, inclusiv între luni/ani)
+- Generare rapidă (zeci de milisecunde, încearcă mai multe ordini ale personalului) a turelor cu regula de repaus v1.1 (după noapte: ziua ieșirii și următoarea libere, inclusiv între luni/ani)
 - Ajustarea automată a normei lunare și a nopților la zilele de concediu (`C`)
 - Calcul exact pe minute al orelor de weekend și sărbători legale din România (inclusiv noaptea de 31 Decembrie → 1 Ianuarie)
 - Acoperire zilnică (`☀ / ☾`) în subsolul tabelului, drag-and-drop, Undo/Redo, export Excel (CSV), PDF/Tipărire și backup/import complet JSON (v2 și v3)

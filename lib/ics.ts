@@ -35,7 +35,7 @@ function utcStamp(d: Date): string {
 function escapeText(text: string): string {
   return text
     .replaceAll("\\", "\\\\")
-    .replaceAll(";", "\;")
+    .replaceAll(";", "\\;")
     .replaceAll(",", "\\,")
     .replaceAll("\r\n", "\\n")
     .replaceAll("\n", "\\n");

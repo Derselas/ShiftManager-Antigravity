@@ -262,7 +262,7 @@ export function ensureMigratedStorage(storage: Storage): {
   }
 
   for (const key of keys) {
-    const schedMatch = /^shift-manager-(\d{4})-(\d{1,2})$/.exec(key);
+    const schedMatch = /^shift-manager-(\d{4})-(1[01]|[0-9])$/.exec(key);
     if (schedMatch) {
       const raw = safeParse<Record<string, unknown>>(storage.getItem(key), {});
       const migrated = migrateScheduleKeys(raw, staff);
@@ -273,7 +273,7 @@ export function ensureMigratedStorage(storage: Storage): {
       }
       continue;
     }
-    const verMatch = /^shift-manager-versions-(\d{4})-(\d{1,2})$/.exec(key);
+    const verMatch = /^shift-manager-versions-(\d{4})-(1[01]|[0-9])$/.exec(key);
     if (verMatch) {
       const raw = safeParse<Version[]>(storage.getItem(key), []);
       const migrated = Array.isArray(raw)
@@ -357,9 +357,9 @@ export function exportFullBackup(
     const key = storage.key(i);
     if (!key) continue;
     const m =
-      /^shift-manager-(\d{4})-(\d{1,2})$/.exec(key) ??
-      /^shift-manager-prefs-(\d{4})-(\d{1,2})$/.exec(key) ??
-      /^shift-manager-versions-(\d{4})-(\d{1,2})$/.exec(key);
+      /^shift-manager-(\d{4})-(1[01]|[0-9])$/.exec(key) ??
+      /^shift-manager-prefs-(\d{4})-(1[01]|[0-9])$/.exec(key) ??
+      /^shift-manager-versions-(\d{4})-(1[01]|[0-9])$/.exec(key);
     if (m) monthIds.add(`${m[1]}-${m[2]}`);
   }
 
@@ -413,7 +413,7 @@ export function parseBackupJson(rawText: string): ImportedBackupResult {
     const importedMonths: Record<string, MonthData> = {};
 
     for (const [mKey, rawMonth] of Object.entries(data.months as Record<string, unknown>)) {
-      if (!/^\d{4}-\d{1,2}$/.test(mKey) || !rawMonth || typeof rawMonth !== "object") continue;
+      if (!/^\d{4}-(?:1[01]|[0-9])$/.test(mKey) || !rawMonth || typeof rawMonth !== "object") continue;
       const md = rawMonth as Partial<MonthData>;
       importedMonths[mKey] = {
         schedule: migrateScheduleKeys((md.schedule ?? {}) as Record<string, unknown>, staff),
