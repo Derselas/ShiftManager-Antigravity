@@ -1,4 +1,4 @@
-export type Shift = "Z" | "N" | "T1" | "T2" | "N8" | "C" | "L";
+export type Shift = "Z" | "N" | "T1" | "T2" | "N8" | "C" | "L" | "R";
 
 export type CategoryColor = "blue" | "green" | "lightblue" | "violet" | "amber" | "rose";
 
@@ -11,6 +11,11 @@ export interface Rules {
    * adică doar 1 zi liberă în loc de 2. Folosită doar pentru completarea normei.
    */
   allowShortNightRest?: boolean;
+  /**
+   * Formate 8h: în zilele de sărbătoare legală se lucrează Z (12h), în rotație între persoane.
+   * Orele din aceste ture sunt suplimentare (nu consumă norma) și se recuperează cu zile „R”.
+   */
+  holidayZOvertime?: boolean;
   weekdayDayMin: number;
   weekdayDayMax: number;
   weekendDayMin: number;
@@ -74,6 +79,12 @@ export interface StaffStats {
   n8: number;
   c: number;
   l: number;
+  /** Zile de liber compensator (R). */
+  r: number;
+  /** Ore suplimentare câștigate în lună (Z lucrat în sărbători legale, format 8h). */
+  overtime: number;
+  /** Ore recuperate în lună (8h pentru fiecare R într-o zi lucrătoare). */
+  recovered: number;
   workingLeaveDays: number;
   premium: number;
   total: number;
@@ -324,6 +335,7 @@ export function normalizeRules(partial?: Partial<Rules>): Rules {
   merged.hasNights = Boolean(merged.hasNights);
   merged.allowConsecutiveDays = Boolean(merged.allowConsecutiveDays);
   merged.allowShortNightRest = merged.shiftHours === 12 && Boolean(merged.allowShortNightRest);
+  merged.holidayZOvertime = merged.shiftHours === 8 && Boolean(merged.holidayZOvertime);
   merged.weekdayAfternoonMin = Number.isFinite(merged.weekdayAfternoonMin)
     ? Math.max(0, merged.weekdayAfternoonMin)
     : 0;

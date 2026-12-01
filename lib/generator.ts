@@ -10,6 +10,7 @@ import {
   weekKey,
 } from "./holidays.ts";
 import { computePersonNorm, countMonthWorkingDays } from "./norm.ts";
+import { HOLIDAY_Z_HOURS, holidayDayIndexes } from "./overtime.ts";
 import {
   isWorkShift,
   restConflicts,
@@ -36,6 +37,8 @@ export function generateSchedule(
   rules: Rules,
   previous: Schedule = {},
   following: Schedule = {},
+  /** Ore suplimentare de sărbători câștigate în lunile anterioare, pe persoană (pentru rotație). */
+  holidayHistory: Record<string, number> = {},
 ): Schedule {
   if (staff.length === 0) return { ...pinnedOffDays };
 
@@ -46,6 +49,10 @@ export function generateSchedule(
   const workingDays = countMonthWorkingDays(dates, holidays);
   const workdays = dates.map((d) => isWorkday(d, holidays));
   const weekKeys = dates.map((d) => weekKey(d));
+  // Format 8h cu sărbători legale pe Z (12h) în rotație: orele sunt suplimentare.
+  const holidayZOn = Boolean(rules.holidayZOvertime) && rules.shiftHours === 8;
+  const isHolidayDay = dates.map(() => false);
+  if (holidayZOn) for (const i of holidayDayIndexes(year, month)) isHolidayDay[i] = true;
   const restOpts = {
     shiftHours: rules.shiftHours,
     allowConsecutiveDays: rules.allowConsecutiveDays,
@@ -129,11 +136,12 @@ export function generateSchedule(
   const dayMin = (di: number): number =>
     workdays[di] ? rules.weekdayDayMin : rules.weekendDayMin;
   const afternoonCap = (di: number): number => {
+    if (holidayZOn && isHolidayDay[di]) return 0;
     const configured = workdays[di] ? rules.weekdayAfternoonMax : rules.weekendAfternoonMax;
     return configured > 0 ? configured : hasAfternoon ? 2 : 0;
   };
   const afternoonMin = (di: number): number =>
-    workdays[di] ? rules.weekdayAfternoonMin : rules.weekendAfternoonMin;
+    holidayZOn && isHolidayDay[di] ? 0 : workdays[di] ? rules.weekdayAfternoonMin : rules.weekendAfternoonMin;
 
   const totalWorked = (p: number) => counts[p].d + counts[p].t2 + counts[p].n;
   const totalDayLike = (p: number) => counts[p].d + counts[p].t2;
@@ -147,6 +155,9 @@ export function generateSchedule(
     if (!personAllowsShift(p, type)) return false;
     const id = staff[p].id;
     if (out[shiftKey(id, di)] || unavailable(p, di)) return false;
+    if (holidayZOn && isHolidayDay[di] && personIs8h(p) && type !== "N" && type !== "N8") {
+      return false; // sărbătorile se acoperă cu Z (12h) în rotație, nu cu T1/T2
+    }
     if (totalWorked(p) >= norms[p].targetShifts) return false;
     if (type === "N" || type === "N8") {
       const w = weekKeys[di];
@@ -168,7 +179,8 @@ export function generateSchedule(
       const s = out[shiftKey(id, i)];
       if (isWorkShift(s)) {
         if (unavailable(p, i)) return false;
-        if (!personAllowsShift(p, s)) return false;
+        const holidayZ = holidayZOn && personIs8h(p) && isHolidayDay[i];
+        if (holidayZ ? s !== "Z" && s !== "N8" : !personAllowsShift(p, s)) return false;
       }
       if (s === "N" || s === "N8") {
         const w = weekKeys[i];
@@ -182,6 +194,39 @@ export function generateSchedule(
     if (shortRestPhase && shortNightRestDays(reader, dates.length).length > 1) return false;
     return true;
   };
+
+  // Phase 0: sărbători legale pe Z (12h), în rotație între persoanele pe format 8h.
+  // Turele nu consumă norma (sunt ore suplimentare) și nu intră în `counts`.
+  if (holidayZOn) {
+    const holidayCount = staff.map(() => 0);
+    const eligibleForHoliday = staff.map((_, p) => p).filter((p) => personIs8h(p));
+    for (let di = 0; di < dates.length; di++) {
+      if (!isHolidayDay[di]) continue;
+      const needed = dayMin(di);
+      for (let slot = 0; slot < needed; slot++) {
+        const candidates = eligibleForHoliday
+          .filter(
+            (p) =>
+              !out[shiftKey(staff[p].id, di)] &&
+              !unavailable(p, di) &&
+              restConflicts(read(p), di, "Z", restOpts).length === 0,
+          )
+          .sort(
+            (a, b) =>
+              (holidayHistory[staff[a].id] ?? 0) +
+                holidayCount[a] * HOLIDAY_Z_HOURS -
+                ((holidayHistory[staff[b].id] ?? 0) + holidayCount[b] * HOLIDAY_Z_HOURS) ||
+              Number(prefersDay(b, di)) - Number(prefersDay(a, di)) ||
+              a - b,
+          );
+        if (candidates.length === 0) break;
+        const p = candidates[0];
+        out[shiftKey(staff[p].id, di)] = "Z";
+        holidayCount[p]++;
+        counts[p].p += premiumTable.Z[di];
+      }
+    }
+  }
 
   // Phase 1: Night shifts (N for 12h staff, N8 for 8h staff)
   const maxTargetNights = Math.max(0, ...norms.map((n) => n.targetNights));
@@ -619,6 +664,7 @@ export function generateForCategories(
   previous: Schedule = {},
   following: Schedule = {},
   targetCategoryId?: string,
+  holidayHistory: Record<string, number> = {},
 ): Schedule {
   const catsToRun = targetCategoryId
     ? categories.filter((c) => c.id === targetCategoryId)
@@ -643,7 +689,7 @@ export function generateForCategories(
     const catIds = new Set(catStaff.map((m) => m.id));
     const catPinned: Schedule = {};
     for (const [k, v] of Object.entries(currentSchedule)) {
-      if (v !== "C" && v !== "L") continue;
+      if (v !== "C" && v !== "L" && v !== "R") continue;
       const sep = k.lastIndexOf(":");
       if (sep > 0 && catIds.has(k.slice(0, sep))) {
         catPinned[k] = v;
@@ -658,6 +704,7 @@ export function generateForCategories(
       cat.rules,
       previous,
       following,
+      holidayHistory,
     );
     Object.assign(result, generated);
   }

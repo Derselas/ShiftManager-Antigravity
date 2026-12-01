@@ -38,7 +38,8 @@ export function computePersonNorm(
   const workingDays = monthWorkingDays ?? countMonthWorkingDays(dates, holidays);
   let workingLeaveDays = 0;
   for (let i = 0; i < dates.length; i++) {
-    if (schedule[shiftKey(staffId, i)] === "C" && isWorkday(dates[i], holidays)) {
+    const code = schedule[shiftKey(staffId, i)];
+    if ((code === "C" || code === "R") && isWorkday(dates[i], holidays)) {
       workingLeaveDays++;
     }
   }

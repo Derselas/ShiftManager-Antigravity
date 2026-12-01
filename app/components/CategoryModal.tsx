@@ -88,6 +88,8 @@ export function CategoryModal({
     Boolean(initial?.rules.allowShortNightRest),
   );
   const supportsShortRest = preset === "12h-full";
+  const supports8hHoliday = preset === "8h-three" || preset === "8h-two" || preset === "8h-day";
+  const [holidayZ, setHolidayZ] = useState<boolean>(Boolean(initial?.rules.holidayZOvertime));
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -102,7 +104,11 @@ export function CategoryModal({
       id: initial?.id,
       name: trimmed,
       color,
-      rules: { ...chosenRules, allowShortNightRest: supportsShortRest && allowShortRest },
+      rules: {
+        ...chosenRules,
+        allowShortNightRest: supportsShortRest && allowShortRest,
+        holidayZOvertime: supports8hHoliday && holidayZ,
+      },
     });
     onClose();
   };
@@ -217,6 +223,26 @@ export function CategoryModal({
                     <div className="text-[11px] text-slate-500">
                       Doar pentru completarea normei: o tură în a doua zi după noapte (1 zi liberă
                       în loc de 2), maxim o dată pe lună pentru fiecare persoană.
+                    </div>
+                  </div>
+                </label>
+              )}
+              {supports8hHoliday && (
+                <label className="mt-2 flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 p-2.5 hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={holidayZ}
+                    onChange={(e) => setHolidayZ(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-blue-600"
+                  />
+                  <div>
+                    <div className="text-xs font-bold text-slate-900">
+                      Lucrează în sărbători legale pe Z (12h), în rotație
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Sărbătorile legale se acoperă cu tură Z de 12h, pe rând între persoane. Orele
+                      sunt suplimentare (nu consumă norma) și se recuperează cu zile de liber
+                      compensator (R), în luna curentă sau în lunile următoare.
                     </div>
                   </div>
                 </label>

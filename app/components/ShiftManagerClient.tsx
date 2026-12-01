@@ -44,6 +44,7 @@ import {
 import { validateSchedule } from "@/lib/validator";
 import { APP_AUTHOR, APP_VERSION } from "@/lib/version";
 import { buildShiftIcs, icsFileName } from "@/lib/ics";
+import { monthOvertime } from "@/lib/overtime";
 import { CategoryModal } from "./CategoryModal";
 
 interface DialogState {
@@ -101,7 +102,7 @@ export function ShiftManagerClient() {
   });
 
   const [panel, setPanel] = useState<"staff" | "rules" | "stats" | null>(null);
-  const [paintShift, setPaintShift] = useState<"cycle" | "Z" | "N" | "T1" | "T2" | "N8" | "C" | "L" | "clear">("cycle");
+  const [paintShift, setPaintShift] = useState<"cycle" | "Z" | "N" | "T1" | "T2" | "N8" | "C" | "L" | "R" | "clear">("cycle");
   const [newName, setNewName] = useState("");
   const [newMemberCatId, setNewMemberCatId] = useState<string>(DEFAULT_CATEGORIES[0].id);
   const [dragKey, setDragKey] = useState<string | null>(null);
@@ -269,6 +270,33 @@ export function ShiftManagerClient() {
     return out;
   }, [visibleCategories, validationsByCategory]);
 
+  // Ore suplimentare (Z în sărbători legale, format 8h) din lunile anterioare, pentru
+  // rotația sărbătorilor și soldul de recuperare (calculat în funcție de lunile salvate).
+  const overtimeHistory = useMemo(() => {
+    const earned: Record<string, number> = {};
+    const recovered: Record<string, number> = {};
+    const eligible = staff.filter(
+      (m) => (staffCategoryMap.get(m.categoryId)?.rules.shiftHours ?? 12) === 8,
+    );
+    if (eligible.length === 0) return { earned, recovered };
+    for (let back = 1; back <= 24; back++) {
+      const d = new Date(year, month - back, 1);
+      let data: Schedule;
+      try {
+        data = loadMonthData(localStorage, d.getFullYear(), d.getMonth(), staff).schedule;
+      } catch {
+        continue;
+      }
+      if (Object.keys(data).length === 0) continue;
+      for (const m of eligible) {
+        const o = monthOvertime(data, m.id, d.getFullYear(), d.getMonth());
+        earned[m.id] = (earned[m.id] ?? 0) + o.earned;
+        recovered[m.id] = (recovered[m.id] ?? 0) + o.recovered;
+      }
+    }
+    return { earned, recovered };
+  }, [staff, staffCategoryMap, year, month]);
+
   const commit = useCallback(
     (next: Schedule, label = "Salvat local în browser") => {
       setPast((p) => [...p.slice(-39), schedule]);
@@ -370,7 +398,7 @@ export function ShiftManagerClient() {
       return;
     }
 
-    const sequence: ("Z" | "N" | "T1" | "T2" | "N8" | "C" | "L")[] = [
+    const sequence: ("Z" | "N" | "T1" | "T2" | "N8" | "C" | "L" | "R")[] = [
       "Z",
       "N",
       "T1",
@@ -378,6 +406,7 @@ export function ShiftManagerClient() {
       "N8",
       "C",
       "L",
+      "R",
     ];
     if (!current) {
       next[k] = sequence[0];
@@ -414,6 +443,7 @@ export function ShiftManagerClient() {
       adjacent.previous,
       adjacent.following,
       activeCategory?.id,
+      overtimeHistory.earned,
     );
     const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
     const scopeLabel = activeCategory ? activeCategory.name : "toate categoriile";
@@ -1161,6 +1191,25 @@ export function ShiftManagerClient() {
                 />
               </label>
 
+              {rulesTargetCategory.rules.shiftHours === 8 && (
+                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    Sărbători legale pe Z (12h) în rotație, ore suplimentare recuperate cu liber (R)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(rulesTargetCategory.rules.holidayZOvertime)}
+                    onChange={(e) =>
+                      handleUpdateCategoryRules(rulesTargetCategory.id, {
+                        ...rulesTargetCategory.rules,
+                        holidayZOvertime: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 shrink-0 accent-blue-600"
+                  />
+                </label>
+              )}
+
               {rulesTargetCategory.rules.shiftHours === 12 && rulesTargetCategory.rules.hasNights && (
                 <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
                   <span className="font-semibold text-slate-700">
@@ -1268,6 +1317,19 @@ export function ShiftManagerClient() {
                       · {cat?.rules.hasNights ? `${s.n}/${s.targetNights} nopți · ` : ""}
                       {s.c} concedii{s.l > 0 ? ` · ${s.l} libere` : ""} · ★ {s.premium}h
                     </div>
+                    {cat?.rules.shiftHours === 8 &&
+                      (s.overtime > 0 || s.recovered > 0 || cat.rules.holidayZOvertime) && (
+                        <div className="mt-1 text-[11px] font-semibold text-teal-700">
+                          {(() => {
+                            const balance =
+                              (overtimeHistory.earned[m.id] ?? 0) -
+                              (overtimeHistory.recovered[m.id] ?? 0) +
+                              s.overtime -
+                              s.recovered;
+                            return `Ore suplimentare: +${s.overtime}h · recuperate ${s.recovered}h (${s.r} R) · sold de recuperat ${balance}h`;
+                          })()}
+                        </div>
+                      )}
                   </div>
                 );
               })}
@@ -1360,7 +1422,7 @@ export function ShiftManagerClient() {
             <span className="mr-1 font-bold text-slate-500">Selectare rapidă:</span>
             {(
               [
-                ["cycle", "Ciclic", "Click ciclează Z → N → T1 → T2 → N8 → C → L"],
+                ["cycle", "Ciclic", "Click ciclează Z → N → T1 → T2 → N8 → C → L → R"],
                 ["Z", "Z (12h 07–19)", "Tură Zi 12 ore (07:00–19:00)"],
                 ["N", "N (12h 19–07)", "Tură Noapte 12 ore (19:00–07:00)"],
                 ["T1", "T1 (8h 07–15)", "Tură 8 ore Dimineață (07:00–15:00)"],
@@ -1368,6 +1430,7 @@ export function ShiftManagerClient() {
                 ["N8", "N8 (8h 22–07)", "Tură 8 ore Noapte (22:00–07:00)"],
                 ["C", "C (Concediu)", "Concediu (scade norma)"],
                 ["L", "L (Liber)", "Liber (ocolit la generare)"],
+                ["R", "R (Liber compensator)", "Liber compensator: recuperează ore suplimentare (scade norma cu 8h)"],
                 ["clear", "✕ Șterge", "Șterge tura din celulă"],
               ] as const
             ).map(([mode, label, title]) => {
@@ -1420,6 +1483,9 @@ export function ShiftManagerClient() {
             </span>
             <span className="flex items-center gap-1.5">
               <i className="inline-block h-2.5 w-2.5 rounded-sm border border-slate-400 bg-slate-200" /> Liber (L)
+            </span>
+            <span className="flex items-center gap-1.5">
+              <i className="inline-block h-2.5 w-2.5 rounded-sm border border-teal-400 bg-teal-100" /> Liber compensator (R)
             </span>
             <span className="flex items-center gap-1.5">
               <i className="inline-block h-2.5 w-2.5 rounded-sm bg-rose-500" /> Problemă
@@ -1564,6 +1630,7 @@ export function ShiftManagerClient() {
                                 shift === "T2" ? "După-masă 14:00–22:00 (8h)" : "",
                                 shift === "N8" ? "Noapte 22:00–07:00 (8h)" : "",
                                 shift === "L" ? "Liber (zi ocolită la generare)" : "",
+                                shift === "R" ? "Liber compensator (recuperează 8h suplimentare)" : "",
                                 isUnavail ? "Zi indisponibilă" : "",
                                 isPref ? "Zi preferată" : "",
                                 holiday,
@@ -1580,7 +1647,9 @@ export function ShiftManagerClient() {
                                         ? "border border-indigo-300 bg-indigo-100 text-indigo-800"
                                         : shift === "C"
                                           ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
-                                          : shift === "L"
+                                          : shift === "R"
+                                            ? "border border-teal-300 bg-teal-50 text-teal-700"
+                                            : shift === "L"
                                             ? "border border-slate-300 bg-slate-100 text-slate-600"
                                             : "bg-transparent hover:bg-slate-100";
 

@@ -66,7 +66,8 @@ function normalizeShift(value: unknown): Shift | null {
     value === "N" ||
     value === "N8" ||
     value === "C" ||
-    value === "L"
+    value === "L" ||
+    value === "R"
   ) {
     return value;
   }
