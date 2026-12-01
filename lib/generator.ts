@@ -11,6 +11,8 @@ import {
 } from "./holidays.ts";
 import { computePersonNorm, countMonthWorkingDays } from "./norm.ts";
 import { HOLIDAY_Z_HOURS, holidayDayIndexes } from "./overtime.ts";
+import { rotationMode } from "./rotation.ts";
+import { generateRotationSchedule } from "./rotation-generator.ts";
 import {
   isWorkShift,
   restConflicts,
@@ -41,6 +43,19 @@ export function generateSchedule(
   holidayHistory: Record<string, number> = {},
 ): Schedule {
   if (staff.length === 0) return { ...pinnedOffDays };
+  if (rotationMode(rules)) {
+    return generateRotationSchedule(
+      year,
+      month,
+      pinnedOffDays,
+      staff,
+      prefs,
+      rules,
+      previous,
+      following,
+      holidayHistory,
+    );
+  }
 
   const dates = monthDays(year, month);
   const previousDays = new Date(year, month, 0).getDate();

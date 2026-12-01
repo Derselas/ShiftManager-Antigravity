@@ -45,6 +45,7 @@ import { validateSchedule } from "@/lib/validator";
 import { APP_AUTHOR, APP_VERSION } from "@/lib/version";
 import { buildShiftIcs, icsFileName } from "@/lib/ics";
 import { monthOvertime } from "@/lib/overtime";
+import { supportsStrictRotation } from "@/lib/rotation";
 import { CategoryModal } from "./CategoryModal";
 
 interface DialogState {
@@ -1190,6 +1191,27 @@ export function ShiftManagerClient() {
                   className="h-4 w-4 accent-blue-600"
                 />
               </label>
+
+              {supportsStrictRotation(rulesTargetCategory.rules) !== null && (
+                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
+                  <span className="font-semibold text-slate-700">
+                    {rulesTargetCategory.rules.shiftHours === 12
+                      ? "Rotație strictă: Z, Z, liber, liber"
+                      : "Rotație strictă: săptămâni alternate T1 / T2 / N8, weekend pe Z suplimentar"}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(rulesTargetCategory.rules.strictRotation)}
+                    onChange={(e) =>
+                      handleUpdateCategoryRules(rulesTargetCategory.id, {
+                        ...rulesTargetCategory.rules,
+                        strictRotation: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 shrink-0 accent-blue-600"
+                  />
+                </label>
+              )}
 
               {rulesTargetCategory.rules.shiftHours === 8 && (
                 <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
