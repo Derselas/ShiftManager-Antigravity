@@ -30,8 +30,17 @@ export function supportsStrictRotation(rules: Rules): RotationMode | null {
   return null;
 }
 
-/** Modul de rotație activ (bifat și suportat de format), altfel null. */
+/** Format 8h cu o singură tură (doar T1): regula „weekend/sărbători doar Z” e mereu activă. */
+export function isT1OnlyFormat(rules: Rules): boolean {
+  return rules.shiftHours === 8 && weeklyRotationKinds(rules).length === 1;
+}
+
+/**
+ * Modul de rotație activ: la „doar T1” întotdeauna (T1 luni–vineri, weekend și sărbători doar Z
+ * suplimentar); la celelalte formate doar dacă rotația strictă e bifată.
+ */
 export function rotationMode(rules: Rules): RotationMode | null {
+  if (isT1OnlyFormat(rules)) return "weekly";
   return rules.strictRotation ? supportsStrictRotation(rules) : null;
 }
 

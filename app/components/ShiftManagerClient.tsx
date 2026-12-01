@@ -48,7 +48,7 @@ import { buildShiftIcs, icsFileName } from "@/lib/ics";
 import { buildGroups, rulesForStaff, staffLocation } from "@/lib/groups";
 import { effectivePersonShiftHours } from "@/lib/norm";
 import { monthOvertime } from "@/lib/overtime";
-import { supportsStrictRotation } from "@/lib/rotation";
+import { isT1OnlyFormat, supportsStrictRotation } from "@/lib/rotation";
 import { CategoryModal } from "./CategoryModal";
 
 interface DialogState {
@@ -1293,7 +1293,7 @@ export function ShiftManagerClient() {
                 />
               </label>
 
-              {supportsStrictRotation(rulesTarget.rules) !== null && (
+              {supportsStrictRotation(rulesTarget.rules) !== null && !isT1OnlyFormat(rulesTarget.rules) && (
                 <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
                   <span className="font-semibold text-slate-700">
                     {rulesTarget.rules.shiftHours === 12

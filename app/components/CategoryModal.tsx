@@ -44,7 +44,7 @@ export function CategoryModal({
   const supportsShortRest = preset === "12h-full";
   const supports8hHoliday = preset === "8h-three" || preset === "8h-two" || preset === "8h-day";
   const supportsRotation =
-    preset === "8h-three" || preset === "8h-two" || preset === "8h-day" || preset === "12h-day";
+    preset === "8h-three" || preset === "8h-two" || preset === "12h-day";
   const [strictRot, setStrictRot] = useState<boolean>(
     initial ? Boolean(initial.rules.strictRotation) : true,
   );
@@ -315,6 +315,12 @@ export function CategoryModal({
                   </label>
                 ))}
               </div>
+              {preset === "8h-day" && (
+                <p className="mt-2 rounded-lg bg-blue-50 px-3 py-2 text-[11px] text-blue-900">
+                  La „doar T1” toți lucrează T1 luni–vineri. Weekendurile și sărbătorile legale se
+                  acoperă mereu cu Z (12h) suplimentar, în rotație, recuperat cu zile R.
+                </p>
+              )}
               {supportsRotation && (
                 <label className="mt-2 flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 p-2.5 hover:bg-slate-50">
                   <input
@@ -328,9 +334,7 @@ export function CategoryModal({
                     <div className="text-[11px] text-slate-500">
                       {preset === "12h-day"
                         ? "Z, Z, liber, liber, în ciclu continuu (și între luni), persoanele decalate între ele."
-                        : preset === "8h-day"
-                          ? "Toți lucrează T1 luni–vineri. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar, în rotație, recuperat cu R."
-                          : preset === "8h-two"
+                        : preset === "8h-two"
                           ? "O săptămână dimineață (T1), o săptămână după-masă (T2), în grupe decalate. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar, recuperat cu R."
                           : "O săptămână T1, o săptămână T2, o săptămână noapte (T3), în grupe decalate. Weekendurile și sărbătorile se acoperă cu Z (12h) suplimentar, recuperat cu R."}
                     </div>
