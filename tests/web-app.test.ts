@@ -676,3 +676,33 @@ test("work points: Punct A (only Z) follows Z Z liber liber, Punct B (Z + N) cov
   // fiecare zi: minim 1 de zi (punct B) — acoperirea de noapte se judecă la echipe de 5+ persoane
   assert.ok(valB.dayCoverage.every((c) => c.d >= 1));
 });
+
+test("work points scenario: Punct A with 2 people (Z Z liber liber) and Punct B with 8 people (Z + N)", () => {
+  const cat = twoPointCategory();
+  const staff = DEFAULT_STAFF.slice(0, 10).map((m) => ({ ...m, categoryId: cat.id }));
+  const prefs: Record<string, { unavailable: number[]; preferred: number[]; preferredShift: "any"; locationId: string }> = {};
+  staff.forEach((m, i) => {
+    prefs[m.id] = { unavailable: [], preferred: [], preferredShift: "any", locationId: i < 2 ? "A" : "B" };
+  });
+  const [groupA, groupB] = buildGroups([cat], staff, prefs);
+  assert.equal(groupA.staff.length, 2);
+  assert.equal(groupB.staff.length, 8);
+
+  let previous = {};
+  let coverageGaps = 0;
+  for (let month = 0; month < 12; month++) {
+    const schedule = generateForCategories(2026, month, {}, [cat], staff, prefs, previous);
+    const valA = validateSchedule(2026, month, schedule, groupA.staff, prefs, groupA.rules, previous);
+    const valB = validateSchedule(2026, month, schedule, groupB.staff, prefs, groupB.rules, previous);
+    assert.deepEqual(valA.warnings, [], `Punct A, luna ${month + 1}`);
+    // Punct A: exact o persoană pe Z în fiecare zi
+    monthDays(2026, month).forEach((_, i) => {
+      const z = groupA.staff.filter((m) => schedule[shiftKey(m.id, i)] === "Z").length;
+      assert.equal(z, 1, `Punct A, luna ${month + 1}, ziua ${i + 1}`);
+    });
+    assert.ok(!valB.warnings.some((w) => w.includes("după noapte")), "fără conflicte de repaus în B");
+    coverageGaps += valB.dayCoverage.filter((c) => c.d < 1 || c.n < 1).length;
+    previous = schedule;
+  }
+  assert.equal(coverageGaps, 0, "Punct B: minim 1 de zi și 1 noapte în fiecare zi, în toate lunile");
+});

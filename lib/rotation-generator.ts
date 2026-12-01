@@ -64,7 +64,9 @@ export function placePatterns(ctx: PatternPlacement, people: number[]): void {
     const key = pattern.type === "weekly" ? `w:${pattern.kinds.join(",")}` : "zz";
     const seen = counters.get(key) ?? 0;
     counters.set(key, seen + 1);
-    phase.set(p, seen);
+    // Z Z liber liber: persoanele se decalează cu 2 zile (faze 0, 2, 1, 3), astfel încât două
+    // persoane acoperă exact fiecare zi, iar patru persoane acoperă câte două pe zi.
+    phase.set(p, key === "zz" ? [0, 2, 1, 3][seen % 4] : seen);
   }
 
   for (const p of people) {

@@ -14,6 +14,7 @@ import { HOLIDAY_Z_HOURS, holidayDayIndexes } from "./overtime.ts";
 import { rotationMode } from "./rotation.ts";
 import { generateRotationSchedule } from "./rotation-generator.ts";
 import { buildGroups } from "./groups.ts";
+import { validateSchedule } from "./validator.ts";
 import { personPatterns, placePatterns } from "./rotation-generator.ts";
 import {
   isWorkShift,
@@ -32,7 +33,7 @@ import {
 
 type WorkShift = "Z" | "N" | "T1" | "T2" | "T3";
 
-export function generateSchedule(
+function generateScheduleOnce(
   year: number,
   month: number,
   pinnedOffDays: Schedule,
@@ -684,6 +685,72 @@ export function generateSchedule(
   }
 
   return out;
+}
+
+/**
+ * Generează programul încercând mai multe ordini ale persoanelor (euristica depinde de ordine)
+ * și îl păstrează pe cel cu cele mai puține lipsuri de normă și goluri de acoperire.
+ * Nu se aplică rotațiilor sau persoanelor cu model fix: ciclul lor depinde de poziția în listă.
+ */
+export function generateSchedule(
+  year: number,
+  month: number,
+  pinnedOffDays: Schedule,
+  staff: StaffMember[],
+  prefs: Preferences,
+  rules: Rules,
+  previous: Schedule = {},
+  following: Schedule = {},
+  holidayHistory: Record<string, number> = {},
+): Schedule {
+  const first = generateScheduleOnce(
+    year,
+    month,
+    pinnedOffDays,
+    staff,
+    prefs,
+    rules,
+    previous,
+    following,
+    holidayHistory,
+  );
+  const hasPattern = personPatterns(staff, prefs, rules).some((x) => x !== null);
+  if (staff.length < 3 || hasPattern || rotationMode(rules)) return first;
+
+  const score = (schedule: Schedule): number => {
+    const v = validateSchedule(year, month, schedule, staff, prefs, rules, previous, following);
+    let total = 0;
+    for (const member of staff) total += Math.abs(v.stats[member.id]?.diff ?? 0);
+    for (const w of v.warnings) {
+      if (w.startsWith("Ziua")) total += 100;
+      else if (w.includes("nopți din")) total += 12;
+    }
+    return total;
+  };
+
+  let best = first;
+  let bestScore = score(first);
+  const attempts = Math.min(staff.length - 1, 7);
+  for (let k = 1; k <= attempts && bestScore > 0; k++) {
+    const rotated = [...staff.slice(k), ...staff.slice(0, k)];
+    const candidate = generateScheduleOnce(
+      year,
+      month,
+      pinnedOffDays,
+      rotated,
+      prefs,
+      rules,
+      previous,
+      following,
+      holidayHistory,
+    );
+    const candidateScore = score(candidate);
+    if (candidateScore < bestScore) {
+      best = candidate;
+      bestScore = candidateScore;
+    }
+  }
+  return best;
 }
 
 export function generateForCategories(
