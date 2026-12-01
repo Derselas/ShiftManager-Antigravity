@@ -1,9 +1,11 @@
 import {
-  buildPremiumTable,
+  carryInPremium,
   holidayMapWithNextYear,
   isWorkday,
   lookupPremiumHours,
   monthDays,
+  monthPremiumTable,
+  previousMonthPremium,
   weekKey,
 } from "./holidays.ts";
 import { computePersonNorm, countMonthWorkingDays } from "./norm.ts";
@@ -42,7 +44,7 @@ export function validateSchedule(
   const dates = monthDays(year, month);
   const previousDays = new Date(year, month, 0).getDate();
   const holidays = holidayMapWithNextYear(year);
-  const premiumTable = buildPremiumTable(dates, holidays);
+  const premiumTable = monthPremiumTable(year, month);
   const monthWorkingDays = countMonthWorkingDays(dates, holidays);
   const restOpts = {
     shiftHours: rules.shiftHours,
@@ -69,7 +71,7 @@ export function validateSchedule(
     let c = 0;
     let l = 0;
     let total = 0;
-    let premium = 0;
+    let premium = carryInPremium(previous, member.id, year, month);
 
     for (let i = 0; i < dates.length; i++) {
       const s = schedule[shiftKey(member.id, i)];
@@ -251,15 +253,21 @@ export function validateSchedule(
     };
   });
 
-  const activePremiums = staff
-    .filter((m) => (stats[m.id]?.targetShifts ?? 0) > 0)
-    .map((m) => stats[m.id].premium);
+  // Echilibrul orelor de sărbătoare se judecă pe luna curentă + luna anterioară.
+  const activeMembers = staff.filter((m) => (stats[m.id]?.targetShifts ?? 0) > 0);
+  const previousTotals = activeMembers.map((m) => previousMonthPremium(previous, m.id, year, month));
+  const hasPreviousPremium = previousTotals.some((x) => x > 0);
+  const activePremiums = activeMembers.map((m, idx) => stats[m.id].premium + previousTotals[idx]);
   const premiumSpread =
     activePremiums.length > 1
       ? Math.round((Math.max(...activePremiums) - Math.min(...activePremiums)) * 100) / 100
       : 0;
   if (premiumSpread > 0) {
-    warnings.push(`${prefix}Diferență de ${premiumSpread}h între orele de sărbătoare`);
+    warnings.push(
+      `${prefix}Diferență de ${premiumSpread}h între orele de sărbătoare${
+        hasPreviousPremium ? " (luna curentă + luna anterioară)" : ""
+      }`,
+    );
   }
 
   return { warnings, cellWarnings, stats, dayCoverage, premiumSpread };

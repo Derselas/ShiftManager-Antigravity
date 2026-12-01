@@ -1,10 +1,12 @@
 import {
-  buildPremiumTable,
+  carryInPremium,
   holidayMapWithNextYear,
   isSpecialMoment,
   isWorkday,
   lookupPremiumHours,
   monthDays,
+  monthPremiumTable,
+  previousMonthPremium,
   weekKey,
 } from "./holidays.ts";
 import { computePersonNorm, countMonthWorkingDays } from "./norm.ts";
@@ -40,7 +42,7 @@ export function generateSchedule(
   const dates = monthDays(year, month);
   const previousDays = new Date(year, month, 0).getDate();
   const holidays = holidayMapWithNextYear(year);
-  const premiumTable = buildPremiumTable(dates, holidays);
+  const premiumTable = monthPremiumTable(year, month);
   const workingDays = countMonthWorkingDays(dates, holidays);
   const workdays = dates.map((d) => isWorkday(d, holidays));
   const weekKeys = dates.map((d) => weekKey(d));
@@ -65,7 +67,11 @@ export function generateSchedule(
       prefs[member.id],
     ),
   );
-  const counts = staff.map(() => ({ d: 0, t2: 0, n: 0, p: 0 }));
+  // Noaptea din ultima zi a lunii anterioare cade (parțial) în luna curentă; totalul lunii
+  // anterioare se folosește doar la echilibrarea finală (faza 6), care nu afectează acoperirea.
+  const carryIn = staff.map((m) => carryInPremium(previous, m.id, year, month));
+  const previousPremium = staff.map((m) => previousMonthPremium(previous, m.id, year, month));
+  const counts = staff.map((_, p) => ({ d: 0, t2: 0, n: 0, p: carryIn[p] }));
 
   const unavailable = (p: number, di: number): boolean =>
     Boolean(prefs[staff[p].id]?.unavailable.includes(di + 1));
@@ -532,7 +538,7 @@ export function generateSchedule(
   // Phase 6: Local search pairwise swaps of identical shift type to equalize premium hours.
   const personPremium = (p: number): number => {
     const id = staff[p].id;
-    let sum = 0;
+    let sum = carryIn[p] + previousPremium[p];
     for (let i = 0; i < dates.length; i++) {
       sum += lookupPremiumHours(premiumTable, i, out[shiftKey(id, i)]);
     }

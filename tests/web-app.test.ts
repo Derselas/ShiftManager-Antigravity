@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { generateForCategories, generateSchedule } from "../lib/generator.ts";
-import { buildPremiumTable, holidayMapWithNextYear, monthDays } from "../lib/holidays.ts";
+import {
+  buildPremiumTable,
+  carryInPremium,
+  computePremiumHours,
+  holidayMapWithNextYear,
+  monthDays,
+  previousMonthPremium,
+} from "../lib/holidays.ts";
 import { buildShiftIcs, icsFileName } from "../lib/ics.ts";
 import { restConflicts, shortNightRestDays, staffShiftReader } from "../lib/rest-rules.ts";
 import {
@@ -109,11 +116,45 @@ test("8h 3-shift mode generates T1, T2, N respecting T2->T1 rest and individual 
   }
 });
 
-test("Dec 31 night shift recognizes Jan 1 (Anul Nou) as 7h legal holiday", () => {
+test("Dec 31 night shift: 7h of Jan 1 (Anul Nou) are counted in January, not December", () => {
   const dates = monthDays(2026, 11);
   const holidays = holidayMapWithNextYear(2026);
+  // Tura întreagă are 7h de sărbătoare (1 ianuarie, 00:00–07:00)...
+  assert.equal(computePremiumHours(new Date(2026, 11, 31), "N", holidays), 7);
+  // ...dar în decembrie (după data orelor) nu se numără nimic, iar orele trec în ianuarie.
   const table = buildPremiumTable(dates, holidays);
-  assert.equal(table.N[30], 7);
+  assert.equal(table.N[30], 0);
+  const previous = { "p1:30": "N" } as const;
+  assert.equal(carryInPremium({ ...previous }, "p1", 2027, 0), 7);
+  assert.equal(carryInPremium({ ...previous }, "p2", 2027, 0), 0);
+  const jan = validateSchedule(
+    2027,
+    0,
+    {},
+    [{ id: "p1", name: "Ana", categoryId: "c" }],
+    {},
+    DEFAULT_CATEGORIES[0].rules,
+    { ...previous },
+  );
+  assert.equal(jan.stats.p1.premium, 7, "ianuarie include orele din noaptea de 31 decembrie");
+});
+
+test("Nov 30 night: 5h in November, 7h carried into December (Ziua Națională)", () => {
+  const prev = { "p1:29": "N" } as const; // 30 noiembrie 2026 (luni, sărbătoare)
+  assert.equal(previousMonthPremium({ ...prev }, "p1", 2026, 11), 5);
+  assert.equal(carryInPremium({ ...prev }, "p1", 2026, 11), 7);
+});
+
+test("generator with a loaded previous month keeps rest rules and stays valid", () => {
+  const staff = DEFAULT_STAFF.filter((s) => s.categoryId === "cat-asistenti");
+  const rules = DEFAULT_CATEGORIES[0].rules;
+  const previous = generateSchedule(2026, 10, {}, staff, {}, rules);
+  const schedule = generateSchedule(2026, 11, {}, staff, {}, rules, previous);
+  const validation = validateSchedule(2026, 11, schedule, staff, {}, rules, previous);
+  assert.ok(!validation.warnings.some((w) => w.includes("după noapte")));
+  for (const m of staff) {
+    assert.ok(validation.stats[m.id].premium >= 0);
+  }
 });
 
 test("migrates legacy D shifts to Z and preserves T1/T2/L in v4 backup/import", () => {
