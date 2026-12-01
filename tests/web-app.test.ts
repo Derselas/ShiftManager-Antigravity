@@ -750,3 +750,42 @@ test("generator uses Z after Z at most once per person per month, only when enab
   assert.ok(on.exceptions > 0, "cu bifă se folosește excepția");
   assert.ok(on.missing < off.missing, `mai puține lipsuri de normă (${on.missing}h față de ${off.missing}h)`);
 });
+
+test("overtime follows the person's format: T1 person in a 12h category earns 12h per Z on weekends/holidays", () => {
+  const cat = DEFAULT_CATEGORIES.find((c) => c.id === "cat-ingrijitoare")!;
+  const staff = DEFAULT_STAFF.filter((s) => s.categoryId === cat.id);
+  const person = staff[0];
+  const prefs = { [person.id]: { unavailable: [], preferred: [], preferredShift: "T1" as const } };
+  const dates = monthDays(2026, 11);
+  const holidays = holidayMapWithNextYear(2026);
+  const base: Record<string, string> = {};
+  const nonWorkdays: number[] = [];
+  dates.forEach((d, i) => {
+    const workday = d.getDay() > 0 && d.getDay() < 6 && !holidays[iso(2026, 11, d.getDate())];
+    if (workday) base[shiftKey(person.id, i)] = "T1";
+    else nonWorkdays.push(i);
+  });
+
+  let previousOvertime = -1;
+  for (const k of [0, 1, 2, 3]) {
+    const schedule = { ...base };
+    nonWorkdays.slice(0, k).forEach((i) => (schedule[shiftKey(person.id, i)] = "Z"));
+    const stats = validateSchedule(2026, 11, schedule, staff, prefs, cat.rules).stats[person.id];
+    assert.equal(stats.overtime, 12 * k, `${k} Z → ${12 * k}h suplimentare`);
+    assert.ok(stats.overtime > previousOvertime, "crește cu fiecare Z");
+    assert.equal(stats.diff, 0, "orele suplimentare nu intră în diferența față de normă");
+    previousOvertime = stats.overtime;
+  }
+
+  // T1 lucrat sâmbătă/duminică de o persoană cu program fix luni–vineri = +8h suplimentare
+  const weekend = { ...base, [shiftKey(person.id, nonWorkdays[0])]: "T1" };
+  const weekendStats = validateSchedule(2026, 11, weekend, staff, prefs, cat.rules).stats[person.id];
+  assert.equal(weekendStats.overtime, 8);
+  assert.equal(weekendStats.diff, 0);
+
+  // fără program fix (persoană „ca în categorie” într-o categorie 8h), T1 în weekend rămâne normă
+  const free = { ...weekend };
+  const rules8h = { ...RULES_8H_TWO_SHIFTS };
+  const freeStats = validateSchedule(2026, 11, free, staff, {}, rules8h).stats[person.id];
+  assert.equal(freeStats.overtime, 0);
+});

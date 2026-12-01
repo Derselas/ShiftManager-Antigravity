@@ -125,9 +125,11 @@ export function validateSchedule(
     );
     const totalNights = n + t3;
     // Z lucrat în sărbători legale (format 8h) = ore suplimentare, în afara normei.
+    // Se judecă după formatul persoanei (nu al categoriei): un T1 într-o categorie de 12h
+    // care lucrează Z în weekend/sărbători câștigă ore suplimentare la fel ca în formatele 8h.
     const overtimeInfo =
-      norm.shiftHours === 8 && rules.shiftHours === 8
-        ? monthOvertime(schedule, member.id, year, month)
+      norm.shiftHours === 8
+        ? monthOvertime(schedule, member.id, year, month, pattern?.type === "weekly")
         : { earned: 0, recovered: 0 };
     const diff = total - overtimeInfo.earned - norm.targetHours;
     stats[member.id] = {
