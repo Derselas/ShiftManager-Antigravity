@@ -1,10 +1,11 @@
 import { isWorkday } from "./holidays.ts";
-import { shiftKey, type Rules, type Schedule } from "./types.ts";
+import { shiftKey, type Preference, type Rules, type Schedule } from "./types.ts";
 
 export interface PersonNorm {
   workingDays: number;
   workingLeaveDays: number;
   effectiveWorkingDays: number;
+  shiftHours: 8 | 12;
   targetShifts: number;
   targetHours: number;
   targetNights: number;
@@ -18,6 +19,13 @@ export function countMonthWorkingDays(
   return dates.filter((d) => isWorkday(d, holidays)).length;
 }
 
+export function effectivePersonShiftHours(rules: Rules, pref?: Preference): 8 | 12 {
+  const ps = pref?.preferredShift;
+  if (ps === "T1" || ps === "T2" || ps === "T1T2" || ps === "8h") return 8;
+  if (ps === "Z") return 12;
+  return rules.shiftHours === 8 ? 8 : 12;
+}
+
 export function computePersonNorm(
   dates: Date[],
   holidays: Record<string, string>,
@@ -25,6 +33,7 @@ export function computePersonNorm(
   staffId: string,
   rules: Rules,
   monthWorkingDays?: number,
+  pref?: Preference,
 ): PersonNorm {
   const workingDays = monthWorkingDays ?? countMonthWorkingDays(dates, holidays);
   let workingLeaveDays = 0;
@@ -33,12 +42,20 @@ export function computePersonNorm(
       workingLeaveDays++;
     }
   }
-  const shiftHours = rules.shiftHours === 8 ? 8 : 12;
+  const shiftHours = effectivePersonShiftHours(rules, pref);
   const effectiveWorkingDays = Math.max(0, workingDays - workingLeaveDays);
   const targetShifts = Math.round((effectiveWorkingDays * 8) / shiftHours);
   const targetHours = targetShifts * shiftHours;
 
-  const targetNights = !rules.hasNights
+  const ps = pref?.preferredShift;
+  const noNightsForPerson =
+    (!rules.hasNights && ps !== "8h") ||
+    ps === "Z" ||
+    ps === "T1" ||
+    ps === "T2" ||
+    ps === "T1T2";
+
+  const targetNights = noNightsForPerson
     ? 0
     : workingLeaveDays === 0
       ? Math.min(rules.monthlyNights, targetShifts)
@@ -53,6 +70,7 @@ export function computePersonNorm(
     workingDays,
     workingLeaveDays,
     effectiveWorkingDays,
+    shiftHours,
     targetShifts,
     targetHours,
     targetNights,

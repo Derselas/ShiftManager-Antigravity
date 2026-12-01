@@ -1,18 +1,28 @@
 import { shiftKey } from "./types.ts";
 
 export interface RestRuleOptions {
+  shiftHours?: 8 | 12;
   allowConsecutiveDays?: boolean;
 }
 
-export function isWorkShift(shift: string | undefined): shift is "Z" | "N" {
-  return shift === "Z" || shift === "N";
+export function isWorkShift(shift: string | undefined): shift is "Z" | "N" | "T1" | "T2" | "N8" {
+  return shift === "Z" || shift === "N" || shift === "T1" || shift === "T2" || shift === "N8";
+}
+
+export function shiftDurationHours(shift: string | undefined): number {
+  if (shift === "Z" || shift === "N") return 12;
+  if (shift === "T1" || shift === "T2" || shift === "N8") return 8;
+  return 0;
 }
 
 /**
- * Indices are dates on which a shift STARTS. A night starting on date i ends
- * on i+1; i+1 and i+2 must have no working shift. For 12h schedules, consecutive
- * Day shifts (Z->Z) are forbidden; for 8h schedules (`allowConsecutiveDays: true`),
- * consecutive Day shifts are permitted. C (concediu) and L (liber) are rest days.
+ * Universal rest rules across mixed 12h and 8h shifts:
+ * - Z (07-19, 12h): no consecutive Z->Z (unless allowConsecutiveDays)
+ * - N (19-07, 12h): days i+1 and i+2 must have no working shift (v1.1 rule)
+ * - T1 (07-15, 8h): consecutive T1 allowed; cannot follow T2 (14-22, only 9h rest)
+ * - T2 (14-22, 8h): cannot be followed by T1 or Z next morning (only 9h rest)
+ * - N8 (22-07, 8h): day i+1 must have no working shift (ends 07:00 next morning)
+ * - C (concediu) and L (liber) are always rest days.
  */
 export function restConflicts(
   read: (index: number) => string | undefined,
@@ -22,16 +32,35 @@ export function restConflicts(
 ): number[] {
   if (!isWorkShift(shift)) return [];
   const conflicts = new Set<number>();
+
+  // 12h Day shift (Z): no consecutive Z->Z unless explicitly allowed
   if (shift === "Z" && !options.allowConsecutiveDays) {
     if (read(index - 1) === "Z") conflicts.add(index - 1);
     if (read(index + 1) === "Z") conflicts.add(index + 1);
   }
+
+  // T2 (14:00-22:00) followed by morning shift (T1 or Z starting 07:00) gives only 9h rest (<12h)
+  if ((shift === "T1" || shift === "Z") && read(index - 1) === "T2") {
+    conflicts.add(index - 1);
+  }
+  if (shift === "T2" && (read(index + 1) === "T1" || read(index + 1) === "Z")) {
+    conflicts.add(index + 1);
+  }
+
+  // 12h Night (N: 19:00-07:00): i+1 and i+2 must be free
   for (const offset of [1, 2]) {
     if (read(index - offset) === "N") conflicts.add(index - offset);
     if (shift === "N" && isWorkShift(read(index + offset))) {
       conflicts.add(index + offset);
     }
   }
+
+  // 8h Night (N8: 22:00-07:00): next day (i+1) must be free of work shifts
+  if (read(index - 1) === "N8") conflicts.add(index - 1);
+  if (shift === "N8" && isWorkShift(read(index + 1))) {
+    conflicts.add(index + 1);
+  }
+
   return [...conflicts];
 }
 

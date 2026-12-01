@@ -1,4 +1,4 @@
-export type Shift = "Z" | "N" | "C" | "L";
+export type Shift = "Z" | "N" | "T1" | "T2" | "N8" | "C" | "L";
 
 export type CategoryColor = "blue" | "green" | "lightblue" | "violet" | "amber" | "rose";
 
@@ -10,6 +10,11 @@ export interface Rules {
   weekdayDayMax: number;
   weekendDayMin: number;
   weekendDayMax: number;
+  /** Used in 8h mode for După-masă (T2, 15:00–23:00) */
+  weekdayAfternoonMin: number;
+  weekdayAfternoonMax: number;
+  weekendAfternoonMin: number;
+  weekendAfternoonMax: number;
   nightMin: number;
   nightMax: number;
   monthlyNights: number;
@@ -32,10 +37,19 @@ export interface StaffMember {
 /** Map of `${staffId}:${dayIndex}` -> Shift */
 export type Schedule = Record<string, Shift>;
 
+/**
+ * - "any": any shift allowed by the category
+ * - "Z": Day only (no nights; in 8h mode allows T1 & T2, no N)
+ * - "T1": Morning only (8h mode)
+ * - "T2": Afternoon only (8h mode)
+ * - "N": Prefers night shifts
+ */
+export type PreferredShift = "any" | "Z" | "T1" | "T2" | "T1T2" | "8h";
+
 export interface Preference {
   unavailable: number[];
   preferred: number[];
-  preferredShift: "any" | "Z" | "N";
+  preferredShift: PreferredShift;
 }
 
 /** Map of `${staffId}` -> Preference (scoped per month) */
@@ -49,7 +63,10 @@ export interface Version {
 
 export interface StaffStats {
   z: number;
+  t1: number;
+  t2: number;
   n: number;
+  n8: number;
   c: number;
   l: number;
   workingLeaveDays: number;
@@ -64,12 +81,16 @@ export interface StaffStats {
 export interface DayCoverage {
   dayIndex: number;
   d: number;
+  t2: number;
   n: number;
   minD: number;
   maxD: number;
+  minT2: number;
+  maxT2: number;
   minN: number;
   maxN: number;
   dayOk: boolean;
+  afternoonOk: boolean;
   nightOk: boolean;
 }
 
@@ -105,13 +126,17 @@ export const RULES_12H_FULL: Rules = {
   weekdayDayMax: 3,
   weekendDayMin: 2,
   weekendDayMax: 2,
+  weekdayAfternoonMin: 0,
+  weekdayAfternoonMax: 0,
+  weekendAfternoonMin: 0,
+  weekendAfternoonMax: 0,
   nightMin: 1,
   nightMax: 2,
   monthlyNights: 5,
   weeklyNights: 2,
 };
 
-export const RULES_12H_INFIRMIERE: Rules = {
+export const RULES_12H_SIMILAR: Rules = {
   shiftHours: 12,
   hasNights: true,
   allowConsecutiveDays: false,
@@ -119,6 +144,28 @@ export const RULES_12H_INFIRMIERE: Rules = {
   weekdayDayMax: 2,
   weekendDayMin: 1,
   weekendDayMax: 2,
+  weekdayAfternoonMin: 0,
+  weekdayAfternoonMax: 0,
+  weekendAfternoonMin: 0,
+  weekendAfternoonMax: 0,
+  nightMin: 1,
+  nightMax: 1,
+  monthlyNights: 4,
+  weeklyNights: 2,
+};
+
+export const RULES_8H_THREE_SHIFTS: Rules = {
+  shiftHours: 8,
+  hasNights: true,
+  allowConsecutiveDays: true,
+  weekdayDayMin: 1,
+  weekdayDayMax: 2,
+  weekendDayMin: 1,
+  weekendDayMax: 1,
+  weekdayAfternoonMin: 1,
+  weekdayAfternoonMax: 2,
+  weekendAfternoonMin: 1,
+  weekendAfternoonMax: 1,
   nightMin: 1,
   nightMax: 1,
   monthlyNights: 4,
@@ -133,6 +180,10 @@ export const RULES_8H_DAY_ONLY: Rules = {
   weekdayDayMax: 3,
   weekendDayMin: 1,
   weekendDayMax: 1,
+  weekdayAfternoonMin: 0,
+  weekdayAfternoonMax: 0,
+  weekendAfternoonMin: 0,
+  weekendAfternoonMax: 0,
   nightMin: 0,
   nightMax: 0,
   monthlyNights: 0,
@@ -152,13 +203,13 @@ export const DEFAULT_CATEGORIES: StaffCategory[] = [
     id: "cat-infirmiere",
     name: "Infirmiere și brancardieri",
     color: "green",
-    rules: { ...RULES_12H_INFIRMIERE },
+    rules: { ...RULES_12H_SIMILAR },
   },
   {
     id: "cat-ingrijitoare",
     name: "Îngrijitoare",
     color: "lightblue",
-    rules: { ...RULES_8H_DAY_ONLY },
+    rules: { ...RULES_12H_SIMILAR },
   },
 ];
 
@@ -187,6 +238,8 @@ export const DEFAULT_STAFF: StaffMember[] = [
   { id: "staff-ing-1", name: "Rodica C.", categoryId: "cat-ingrijitoare" },
   { id: "staff-ing-2", name: "Livia T.", categoryId: "cat-ingrijitoare" },
   { id: "staff-ing-3", name: "Mariana V.", categoryId: "cat-ingrijitoare" },
+  { id: "staff-ing-4", name: "Ana G.", categoryId: "cat-ingrijitoare" },
+  { id: "staff-ing-5", name: "Simona R.", categoryId: "cat-ingrijitoare" },
 ];
 
 export const EMPTY_PREFERENCE: Preference = {
@@ -223,6 +276,18 @@ export function normalizeRules(partial?: Partial<Rules>): Rules {
   merged.shiftHours = merged.shiftHours === 8 ? 8 : 12;
   merged.hasNights = Boolean(merged.hasNights);
   merged.allowConsecutiveDays = Boolean(merged.allowConsecutiveDays);
+  merged.weekdayAfternoonMin = Number.isFinite(merged.weekdayAfternoonMin)
+    ? Math.max(0, merged.weekdayAfternoonMin)
+    : 0;
+  merged.weekdayAfternoonMax = Number.isFinite(merged.weekdayAfternoonMax)
+    ? Math.max(0, merged.weekdayAfternoonMax)
+    : 0;
+  merged.weekendAfternoonMin = Number.isFinite(merged.weekendAfternoonMin)
+    ? Math.max(0, merged.weekendAfternoonMin)
+    : 0;
+  merged.weekendAfternoonMax = Number.isFinite(merged.weekendAfternoonMax)
+    ? Math.max(0, merged.weekendAfternoonMax)
+    : 0;
   if (!merged.hasNights) {
     merged.nightMin = 0;
     merged.nightMax = 0;

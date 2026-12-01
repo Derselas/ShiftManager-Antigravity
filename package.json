@@ -1,6 +1,6 @@
 {
   "name": "shiftmanager-web",
-  "version": "1.0.5",
+  "version": "1.0.8",
   "description": "ShiftManager Web — Planificare a turelor medicale cu Next.js, date stocate local în browser (localStorage)",
   "author": "Negrea Danut",
   "private": true,
