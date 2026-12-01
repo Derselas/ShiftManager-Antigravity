@@ -11,6 +11,7 @@ import {
   type Preference,
   type Preferences,
   type Rules,
+  type WorkLocation,
   type Schedule,
   type Shift,
   type StaffCategory,
@@ -81,7 +82,7 @@ export function normalizeCategories(raw: unknown, fallbackRules?: Partial<Rules>
     return DEFAULT_CATEGORIES.map((c, idx) =>
       idx === 0 && fallbackRules
         ? { ...c, rules: normalizeRules(fallbackRules) }
-        : { ...c, rules: { ...c.rules } },
+        : { ...c, rules: { ...c.rules }, ...(c.locations ? { locations: c.locations.map((l) => ({ ...l, rules: { ...l.rules } })) } : {}) },
     );
   }
   const list = raw
@@ -91,11 +92,20 @@ export function normalizeCategories(raw: unknown, fallbackRules?: Partial<Rules>
       if (typeof obj.id !== "string" || typeof obj.name !== "string") return null;
       const color: CategoryColor =
         obj.color && VALID_COLORS.has(obj.color) ? obj.color : "blue";
+      const locations = Array.isArray(obj.locations)
+        ? obj.locations
+            .filter(
+              (l): l is WorkLocation =>
+                Boolean(l) && typeof l.id === "string" && typeof l.name === "string",
+            )
+            .map((l) => ({ id: l.id, name: l.name, rules: normalizeRules(l.rules) }))
+        : [];
       return {
         id: obj.id,
         name: obj.name,
         color,
         rules: normalizeRules(obj.rules),
+        ...(locations.length > 0 ? { locations } : {}),
       };
     })
     .filter((x): x is StaffCategory => x !== null);
@@ -176,6 +186,9 @@ export function migratePreferencesKeys(
             : rawShift === "T3" || rawShift === "N8"
               ? "8h"
               : "any",
+      ...(typeof pref.locationId === "string" && pref.locationId
+        ? { locationId: pref.locationId }
+        : {}),
     };
     if (/^\d+$/.test(k)) {
       const member = staff[Number(k)];

@@ -12,7 +12,9 @@ import {
   previousMonthPremium,
 } from "../lib/holidays.ts";
 import { buildShiftIcs, icsFileName } from "../lib/ics.ts";
+import { buildGroups } from "../lib/groups.ts";
 import { computePersonNorm } from "../lib/norm.ts";
+import { locationRulesFromPreset } from "../lib/presets.ts";
 import { holidayDayIndexes, monthOvertime } from "../lib/overtime.ts";
 import { restConflicts, shortNightRestDays, staffShiftReader } from "../lib/rest-rules.ts";
 import {
@@ -29,6 +31,7 @@ import {
   RULES_8H_THREE_SHIFTS,
   RULES_8H_TWO_SHIFTS,
   shiftKey,
+  type StaffCategory,
 } from "../lib/types.ts";
 import { validateSchedule } from "../lib/validator.ts";
 
@@ -604,4 +607,72 @@ test("personal format overrides category rotation: Z Z liber liber person inside
   });
   const validation = validateSchedule(2026, 11, schedule, staff, prefs, rules);
   assert.deepEqual(validation.warnings, []);
+});
+
+function twoPointCategory(): StaffCategory {
+  return {
+    id: "cat-asistenti",
+    name: "Asistenți medicali",
+    color: "blue",
+    rules: locationRulesFromPreset("12h-day"),
+    locations: [
+      { id: "A", name: "Punct A", rules: locationRulesFromPreset("12h-day") },
+      { id: "B", name: "Punct B", rules: locationRulesFromPreset("12h-full") },
+    ],
+  };
+}
+
+test("work points: coverage defaults (min 1 day, min 1 night where nights exist)", () => {
+  const a = locationRulesFromPreset("12h-day");
+  assert.equal(a.weekdayDayMin, 1);
+  assert.equal(a.weekendDayMin, 1);
+  assert.equal(a.hasNights, false);
+  assert.equal(a.nightMin, 0);
+  const b = locationRulesFromPreset("12h-full");
+  assert.equal(b.weekdayDayMin, 1);
+  assert.equal(b.nightMin, 1);
+  assert.ok(b.nightMax >= 1);
+});
+
+test("work points: groups follow the month's assignment; no point chosen → first point", () => {
+  const cat = twoPointCategory();
+  const staff = DEFAULT_STAFF.filter((s) => s.categoryId === "cat-asistenti");
+  const prefs: Record<string, { unavailable: number[]; preferred: number[]; preferredShift: "any"; locationId?: string }> = {};
+  staff.forEach((m, i) => {
+    prefs[m.id] = {
+      unavailable: [],
+      preferred: [],
+      preferredShift: "any",
+      locationId: i < 3 ? "A" : i < 7 ? "B" : undefined,
+    };
+  });
+  const groups = buildGroups([cat], staff, prefs);
+  assert.deepEqual(groups.map((g) => g.label), ["Asistenți medicali · Punct A", "Asistenți medicali · Punct B"]);
+  assert.equal(groups[0].staff.length, 4, "3 alocate + 1 fără alegere (implicit primul punct)");
+  assert.equal(groups[1].staff.length, 4);
+});
+
+test("work points: Punct A (only Z) follows Z Z liber liber, Punct B (Z + N) covers day and night", () => {
+  const cat = twoPointCategory();
+  const staff = DEFAULT_STAFF.filter((s) => s.categoryId === "cat-asistenti");
+  const prefs: Record<string, { unavailable: number[]; preferred: number[]; preferredShift: "any"; locationId?: string }> = {};
+  staff.forEach((m, i) => {
+    prefs[m.id] = { unavailable: [], preferred: [], preferredShift: "any", locationId: i < 3 ? "A" : "B" };
+  });
+  const schedule = generateForCategories(2026, 11, {}, [cat], staff, prefs);
+  const [groupA, groupB] = buildGroups([cat], staff, prefs);
+  const days = monthDays(2026, 11);
+
+  for (const m of groupA.staff) {
+    const line = days.map((_, i) => (schedule[shiftKey(m.id, i)] === "Z" ? "Z" : ".")).join("");
+    assert.ok(!Object.values(Object.fromEntries(days.map((_, i) => [i, schedule[shiftKey(m.id, i)]]))).includes("N"));
+    assert.ok(!line.includes("ZZZ") && !line.includes("..."), line);
+  }
+  const valA = validateSchedule(2026, 11, schedule, groupA.staff, prefs, groupA.rules);
+  assert.deepEqual(valA.warnings, []);
+
+  const valB = validateSchedule(2026, 11, schedule, groupB.staff, prefs, groupB.rules);
+  assert.ok(!valB.warnings.some((w) => w.includes("după noapte")), "fără conflicte de repaus");
+  // fiecare zi: minim 1 de zi (punct B) — acoperirea de noapte se judecă la echipe de 5+ persoane
+  assert.ok(valB.dayCoverage.every((c) => c.d >= 1));
 });

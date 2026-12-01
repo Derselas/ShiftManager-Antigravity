@@ -2,66 +2,29 @@
 
 import { useState } from "react";
 import { CATEGORY_THEMES, COLOR_OPTIONS } from "@/lib/category-theme";
+import { PRESETS, detectPresetId, locationRulesFromPreset, type PresetId } from "@/lib/presets";
 import {
   RULES_12H_FULL,
-  RULES_8H_DAY_ONLY,
-  RULES_8H_THREE_SHIFTS,
-  RULES_8H_TWO_SHIFTS,
+  createLocationId,
   type CategoryColor,
   type Rules,
   type StaffCategory,
+  type WorkLocation,
 } from "@/lib/types";
 
 interface CategoryModalProps {
   initial?: StaffCategory | null;
-  onSave: (payload: { id?: string; name: string; color: CategoryColor; rules: Rules }) => void;
+  onSave: (payload: {
+    id?: string;
+    name: string;
+    color: CategoryColor;
+    rules: Rules;
+    locations?: WorkLocation[];
+  }) => void;
   onDelete?: (cat: StaffCategory) => void;
   canDelete?: boolean;
   onClose: () => void;
 }
-
-type PresetId = "12h-full" | "8h-three" | "8h-two" | "8h-day" | "12h-day";
-
-const PRESETS: { id: PresetId; title: string; desc: string; rules: Rules }[] = [
-  {
-    id: "12h-full",
-    title: "Ture 12h (Zi Z + Noapte N)",
-    desc: "07–19 / 19–07, repaus 2 zile după noapte, fără 2 zile consecutive",
-    rules: { ...RULES_12H_FULL },
-  },
-  {
-    id: "8h-three",
-    title: "Ture 8h în 3 schimburi (T1 + T2 + N)",
-    desc: "Dimineață 07–15 (T1), După-masă 14–22 (T2), Noapte 22–07 (T3)",
-    rules: { ...RULES_8H_THREE_SHIFTS, strictRotation: true },
-  },
-  {
-    id: "8h-two",
-    title: "Ture 8h în 2 schimburi (T1 + T2, fără nopți)",
-    desc: "Dimineață 07–15 (T1) și După-masă 14–22 (T2), zile consecutive permise",
-    rules: { ...RULES_8H_TWO_SHIFTS, strictRotation: true },
-  },
-  {
-    id: "8h-day",
-    title: "Program 8h (doar Dimineață T1)",
-    desc: "07–15 fără nopți, zile consecutive permise",
-    rules: { ...RULES_8H_DAY_ONLY },
-  },
-  {
-    id: "12h-day",
-    title: "Ture 12h (doar Zi Z)",
-    desc: "07–19 fără nopți; cu rotație strictă: Z, Z, liber, liber",
-    rules: {
-      ...RULES_12H_FULL,
-      strictRotation: true,
-      hasNights: false,
-      nightMin: 0,
-      nightMax: 0,
-      monthlyNights: 0,
-      weeklyNights: 0,
-    },
-  },
-];
 
 export function CategoryModal({
   initial,
@@ -72,17 +35,7 @@ export function CategoryModal({
 }: CategoryModalProps) {
   const [name, setName] = useState(initial?.name ?? "");
   const [color, setColor] = useState<CategoryColor>(initial?.color ?? "blue");
-  const initialPreset: PresetId = initial
-    ? initial.rules.shiftHours === 8
-      ? initial.rules.hasNights
-        ? "8h-three"
-        : initial.rules.weekdayAfternoonMax > 0 || initial.rules.weekendAfternoonMax > 0
-          ? "8h-two"
-          : "8h-day"
-      : initial.rules.hasNights
-        ? "12h-full"
-        : "12h-day"
-    : "12h-full";
+  const initialPreset: PresetId = initial ? detectPresetId(initial.rules) : "12h-full";
   const [preset, setPreset] = useState<PresetId>(initialPreset);
   const formatChanged = Boolean(initial) && preset !== initialPreset;
   const [allowShortRest, setAllowShortRest] = useState<boolean>(
@@ -96,6 +49,45 @@ export function CategoryModal({
   );
   const [holidayZ, setHolidayZ] = useState<boolean>(Boolean(initial?.rules.holidayZOvertime));
 
+  // Puncte de lucru: aceeași categorie, în locuri cu formate diferite (ex. A: doar Z, B: Z + N).
+  interface PointDraft {
+    id: string;
+    name: string;
+    presetId: PresetId;
+    rules: Rules;
+  }
+  const [usePoints, setUsePoints] = useState<boolean>(Boolean(initial?.locations?.length));
+  const [points, setPoints] = useState<PointDraft[]>(() =>
+    (initial?.locations ?? []).map((l) => ({
+      id: l.id,
+      name: l.name,
+      presetId: detectPresetId(l.rules),
+      rules: l.rules,
+    })),
+  );
+  const pointLetter = (index: number) => String.fromCharCode(65 + (index % 26));
+  const togglePoints = (on: boolean) => {
+    setUsePoints(on);
+    if (on && points.length < 2) {
+      setPoints([
+        {
+          id: createLocationId(),
+          name: "Punct A",
+          presetId: "12h-day",
+          rules: locationRulesFromPreset("12h-day"),
+        },
+        {
+          id: createLocationId(),
+          name: "Punct B",
+          presetId: "12h-full",
+          rules: locationRulesFromPreset("12h-full"),
+        },
+      ]);
+    }
+  };
+  const updatePoint = (id: string, patch: Partial<PointDraft>) =>
+    setPoints((list) => list.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = name.trim();
@@ -105,6 +97,16 @@ export function CategoryModal({
       initial && !formatChanged
         ? initial.rules
         : PRESETS.find((p) => p.id === preset)?.rules ?? { ...RULES_12H_FULL };
+    if (usePoints && points.length >= 2) {
+      const locations: WorkLocation[] = points.map((p, i) => ({
+        id: p.id,
+        name: p.name.trim() || `Punct ${pointLetter(i)}`,
+        rules: p.rules,
+      }));
+      onSave({ id: initial?.id, name: trimmed, color, rules: { ...locations[0].rules }, locations });
+      onClose();
+      return;
+    }
     onSave({
       id: initial?.id,
       name: trimmed,
@@ -129,7 +131,7 @@ export function CategoryModal({
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+        className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
       >
         <div className="mb-4 flex items-center justify-between">
           <h3 className="text-base font-bold text-slate-900">
@@ -184,6 +186,95 @@ export function CategoryModal({
             </div>
           </div>
 
+          <div>
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-slate-200 p-2.5 hover:bg-slate-50">
+              <input
+                type="checkbox"
+                checked={usePoints}
+                onChange={(e) => togglePoints(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-blue-600"
+              />
+              <div>
+                <div className="text-xs font-bold text-slate-900">
+                  Mai multe puncte de lucru (aceeași categorie, formate diferite)
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  Exemplu: la Punctul A se lucrează doar Z (07–19), la Punctul B Z + N. Fiecare
+                  persoană este într-un singur punct pe lună, iar fiecare punct are propriul program
+                  și propria acoperire (minim 1 de zi, minim 1 noapte unde se lucrează și noaptea).
+                </div>
+              </div>
+            </label>
+            {usePoints && (
+              <div className="mt-2 space-y-2">
+                {points.map((p, index) => (
+                  <div key={p.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-2.5">
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={p.name}
+                        onChange={(e) => updatePoint(p.id, { name: e.target.value })}
+                        placeholder={`Punct ${pointLetter(index)}`}
+                        className="w-32 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900"
+                      />
+                      <select
+                        value={p.presetId}
+                        onChange={(e) => {
+                          const presetId = e.target.value as PresetId;
+                          updatePoint(p.id, { presetId, rules: locationRulesFromPreset(presetId) });
+                        }}
+                        className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800"
+                      >
+                        {PRESETS.map((pr) => (
+                          <option key={pr.id} value={pr.id}>
+                            {pr.title}
+                          </option>
+                        ))}
+                      </select>
+                      {points.length > 2 && (
+                        <button
+                          type="button"
+                          onClick={() => setPoints((list) => list.filter((x) => x.id !== p.id))}
+                          className="rounded-lg bg-rose-50 px-2 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                          title="Șterge punctul"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-1.5 text-[11px] text-slate-500">
+                      Acoperire: zi {p.rules.weekdayDayMin}–{p.rules.weekdayDayMax}
+                      {p.rules.hasNights
+                        ? `, noapte ${p.rules.nightMin}–${p.rules.nightMax}`
+                        : ", fără noapte"}
+                      {p.rules.weekdayAfternoonMax > 0
+                        ? `, după-masă ${p.rules.weekdayAfternoonMin}–${p.rules.weekdayAfternoonMax}`
+                        : ""}
+                      . Se poate ajusta din „Reguli”.
+                    </div>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPoints((list) => [
+                      ...list,
+                      {
+                        id: createLocationId(),
+                        name: `Punct ${pointLetter(list.length)}`,
+                        presetId: "12h-full",
+                        rules: locationRulesFromPreset("12h-full"),
+                      },
+                    ])
+                  }
+                  className="rounded-lg border border-dashed border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-600 hover:border-blue-400 hover:text-blue-700"
+                >
+                  + Adaugă punct de lucru
+                </button>
+              </div>
+            )}
+          </div>
+
+          {!usePoints && (
           <div>
               <label className="mb-1.5 block text-xs font-bold text-slate-700">
                 {initial
@@ -285,6 +376,7 @@ export function CategoryModal({
                 </p>
               )}
           </div>
+          )}
         </div>
 
         <div className="mt-6 flex items-center justify-between gap-2">

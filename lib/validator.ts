@@ -9,7 +9,7 @@ import {
   previousMonthPremium,
   weekKey,
 } from "./holidays.ts";
-import { computePersonNorm, countMonthWorkingDays } from "./norm.ts";
+import { computePersonNorm, countMonthWorkingDays, withNightCapacity } from "./norm.ts";
 import { monthOvertime } from "./overtime.ts";
 import { personPattern, rotationMode } from "./rotation.ts";
 import {
@@ -41,6 +41,7 @@ export function validateSchedule(
   following: Schedule = {},
   categoryPrefix = "",
 ): ValidationResult {
+  rules = withNightCapacity(rules, staff, prefs, new Date(year, month + 1, 0).getDate());
   const is8h = rules.shiftHours === 8;
   const hasAfternoon =
     is8h && (rules.weekdayAfternoonMax > 0 || rules.weekendAfternoonMax > 0);

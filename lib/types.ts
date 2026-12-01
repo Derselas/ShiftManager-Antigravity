@@ -37,11 +37,21 @@ export interface Rules {
   weeklyNights: number;
 }
 
+/** Punct de lucru al unei categorii (ex. „Punct A”): are propriul format și propria acoperire. */
+export interface WorkLocation {
+  id: string;
+  name: string;
+  rules: Rules;
+}
+
 export interface StaffCategory {
   id: string;
   name: string;
   color: CategoryColor;
+  /** Regulile categoriei (folosite când nu există puncte de lucru). */
   rules: Rules;
+  /** Puncte de lucru: aceeași categorie lucrează în locuri cu reguli diferite. */
+  locations?: WorkLocation[];
 }
 
 export interface StaffMember {
@@ -74,6 +84,8 @@ export interface Preference {
   unavailable: number[];
   preferred: number[];
   preferredShift: PreferredShift;
+  /** Punctul de lucru al persoanei în luna respectivă (lipsă = primul punct al categoriei). */
+  locationId?: string;
 }
 
 /** Map of `${staffId}` -> Preference (scoped per month) */
@@ -333,6 +345,10 @@ export function createId(prefix: string): string {
     return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
   }
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function createLocationId(): string {
+  return createId("loc");
 }
 
 export function createStaffId(): string {

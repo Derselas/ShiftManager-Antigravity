@@ -9,10 +9,11 @@ import {
   previousMonthPremium,
   weekKey,
 } from "./holidays.ts";
-import { computePersonNorm, countMonthWorkingDays } from "./norm.ts";
+import { computePersonNorm, countMonthWorkingDays, withNightCapacity } from "./norm.ts";
 import { HOLIDAY_Z_HOURS, holidayDayIndexes } from "./overtime.ts";
 import { rotationMode } from "./rotation.ts";
 import { generateRotationSchedule } from "./rotation-generator.ts";
+import { buildGroups } from "./groups.ts";
 import { personPatterns, placePatterns } from "./rotation-generator.ts";
 import {
   isWorkShift,
@@ -44,6 +45,7 @@ export function generateSchedule(
   holidayHistory: Record<string, number> = {},
 ): Schedule {
   if (staff.length === 0) return { ...pinnedOffDays };
+  rules = withNightCapacity(rules, staff, prefs, new Date(year, month + 1, 0).getDate());
   if (rotationMode(rules)) {
     return generateRotationSchedule(
       year,
@@ -714,24 +716,24 @@ export function generateForCategories(
     }
   }
 
-  for (const cat of catsToRun) {
-    const catStaff = staff.filter((m) => m.categoryId === cat.id);
-    const catIds = new Set(catStaff.map((m) => m.id));
-    const catPinned: Schedule = {};
+  // Fiecare punct de lucru (sau categoria, dacă nu are puncte) se generează separat, cu regulile lui.
+  for (const group of buildGroups(catsToRun, staff, prefs)) {
+    const groupIds = new Set(group.staff.map((m) => m.id));
+    const groupPinned: Schedule = {};
     for (const [k, v] of Object.entries(currentSchedule)) {
       if (v !== "C" && v !== "L" && v !== "R") continue;
       const sep = k.lastIndexOf(":");
-      if (sep > 0 && catIds.has(k.slice(0, sep))) {
-        catPinned[k] = v;
+      if (sep > 0 && groupIds.has(k.slice(0, sep))) {
+        groupPinned[k] = v;
       }
     }
     const generated = generateSchedule(
       year,
       month,
-      catPinned,
-      catStaff,
+      groupPinned,
+      group.staff,
       prefs,
-      cat.rules,
+      group.rules,
       previous,
       following,
       holidayHistory,
