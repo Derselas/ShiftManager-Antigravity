@@ -28,6 +28,8 @@ const SCHEMA_VERSION_KEY = "shift-manager-schema-version";
 const SCHEDULE_PREFIX = "shift-manager-";
 const VERSIONS_PREFIX = "shift-manager-versions-";
 const PREFS_PREFIX = "shift-manager-prefs-";
+const PINNED_PREFIX = "shift-manager-pinned-";
+const LAST_BACKUP_KEY = "shift-manager-last-backup";
 
 const VALID_COLORS: Set<CategoryColor> = new Set([
   "blue",
@@ -48,6 +50,18 @@ export function versionsStorageKey(year: number, month: number): string {
 
 export function prefsStorageKey(year: number, month: number): string {
   return `${PREFS_PREFIX}${year}-${month}`;
+}
+
+export function pinnedStorageKey(year: number, month: number): string {
+  return `${PINNED_PREFIX}${year}-${month}`;
+}
+
+export function getLastBackupAt(storage: Storage): string | null {
+  return storage.getItem(LAST_BACKUP_KEY);
+}
+
+export function setLastBackupAt(storage: Storage, isoDate = new Date().toISOString()): void {
+  storage.setItem(LAST_BACKUP_KEY, isoDate);
 }
 
 function safeParse<T>(raw: string | null, fallback: T): T {
@@ -290,6 +304,18 @@ export function ensureMigratedStorage(storage: Storage): {
   return { categories, staff };
 }
 
+function normalizePinned(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((x): x is string => typeof x === "string" && x.includes(":")))];
+}
+
+function isValidMonthKey(mKey: string): boolean {
+  const m = /^(\d{4})-(\d{1,2})$/.exec(mKey);
+  if (!m) return false;
+  const monthNum = Number(m[2]);
+  return Number.isInteger(monthNum) && monthNum >= 0 && monthNum <= 11;
+}
+
 export function loadMonthData(
   storage: Storage,
   year: number,
@@ -308,6 +334,11 @@ export function loadMonthData(
     storage.getItem(versionsStorageKey(year, month)),
     [],
   );
+  const rawPinned = safeParse<unknown>(
+    storage.getItem(pinnedStorageKey(year, month)),
+    [],
+  );
+  const pinned = normalizePinned(rawPinned);
 
   return {
     schedule: migrateScheduleKeys(rawSched, staff),
@@ -318,6 +349,7 @@ export function loadMonthData(
           schedule: migrateScheduleKeys(v.schedule as Record<string, unknown>, staff),
         }))
       : [],
+    ...(pinned.length > 0 ? { pinned } : {}),
   };
 }
 
@@ -330,6 +362,11 @@ export function saveMonthData(
   storage.setItem(scheduleStorageKey(year, month), JSON.stringify(data.schedule));
   storage.setItem(prefsStorageKey(year, month), JSON.stringify(data.prefs));
   storage.setItem(versionsStorageKey(year, month), JSON.stringify(data.versions));
+  if (data.pinned && data.pinned.length > 0) {
+    storage.setItem(pinnedStorageKey(year, month), JSON.stringify(data.pinned));
+  } else {
+    storage.removeItem(pinnedStorageKey(year, month));
+  }
 }
 
 export function saveCategoriesAndStaff(
@@ -359,8 +396,12 @@ export function exportFullBackup(
     const m =
       /^shift-manager-(\d{4})-(\d{1,2})$/.exec(key) ??
       /^shift-manager-prefs-(\d{4})-(\d{1,2})$/.exec(key) ??
-      /^shift-manager-versions-(\d{4})-(\d{1,2})$/.exec(key);
-    if (m) monthIds.add(`${m[1]}-${m[2]}`);
+      /^shift-manager-versions-(\d{4})-(\d{1,2})$/.exec(key) ??
+      /^shift-manager-pinned-(\d{4})-(\d{1,2})$/.exec(key);
+    if (m) {
+      const candidate = `${m[1]}-${m[2]}`;
+      if (isValidMonthKey(candidate)) monthIds.add(candidate);
+    }
   }
 
   for (const id of monthIds) {
@@ -413,8 +454,9 @@ export function parseBackupJson(rawText: string): ImportedBackupResult {
     const importedMonths: Record<string, MonthData> = {};
 
     for (const [mKey, rawMonth] of Object.entries(data.months as Record<string, unknown>)) {
-      if (!/^\d{4}-\d{1,2}$/.test(mKey) || !rawMonth || typeof rawMonth !== "object") continue;
+      if (!isValidMonthKey(mKey) || !rawMonth || typeof rawMonth !== "object") continue;
       const md = rawMonth as Partial<MonthData>;
+      const pinned = normalizePinned(md.pinned);
       importedMonths[mKey] = {
         schedule: migrateScheduleKeys((md.schedule ?? {}) as Record<string, unknown>, staff),
         prefs: migratePreferencesKeys((md.prefs ?? {}) as Record<string, unknown>, staff),
@@ -424,16 +466,17 @@ export function parseBackupJson(rawText: string): ImportedBackupResult {
               schedule: migrateScheduleKeys(v.schedule as Record<string, unknown>, staff),
             }))
           : [],
+        ...(pinned.length > 0 ? { pinned } : {}),
       };
     }
 
     const keys = Object.keys(importedMonths);
-    const targetYear = Number.isInteger(data.activeYear)
-      ? Number(data.activeYear)
-      : Number(keys[0]?.split("-")[0] ?? new Date().getFullYear());
-    const targetMonth = Number.isInteger(data.activeMonth)
-      ? Number(data.activeMonth)
-      : Number(keys[0]?.split("-")[1] ?? new Date().getMonth());
+    const fallbackYear = Number(keys[0]?.split("-")[0] ?? new Date().getFullYear());
+    const fallbackMonth = Number(keys[0]?.split("-")[1] ?? new Date().getMonth());
+    const rawYear = Number.isInteger(data.activeYear) ? Number(data.activeYear) : fallbackYear;
+    const rawMonth = Number.isInteger(data.activeMonth) ? Number(data.activeMonth) : fallbackMonth;
+    const targetYear = rawYear >= 2000 && rawYear <= 2100 ? rawYear : fallbackYear;
+    const targetMonth = rawMonth >= 0 && rawMonth <= 11 ? rawMonth : fallbackMonth;
 
     return {
       categories,
@@ -451,7 +494,9 @@ export function parseBackupJson(rawText: string): ImportedBackupResult {
     typeof data.schedule === "object" &&
     Array.isArray(data.staff) &&
     Number.isInteger(data.year) &&
-    Number.isInteger(data.month)
+    Number.isInteger(data.month) &&
+    Number(data.month) >= 0 &&
+    Number(data.month) <= 11
   ) {
     const categories = normalizeCategories(null, data.rules as Partial<Rules> | undefined);
     const staff = normalizeStaffList(data.staff, categories[0].id);

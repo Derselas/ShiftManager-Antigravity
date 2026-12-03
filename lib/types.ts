@@ -153,6 +153,8 @@ export interface MonthData {
   schedule: Schedule;
   prefs: Preferences;
   versions: Version[];
+  /** Chei `${staffId}:${dayIndex}` blocate manual (păstrate la regenerare). */
+  pinned?: string[];
 }
 
 export interface FullBackupV4 {
@@ -372,30 +374,44 @@ export function normalizeRules(partial?: Partial<Rules>): Rules {
   merged.allowShortNightRest = merged.shiftHours === 12 && Boolean(merged.allowShortNightRest);
   merged.allowShortDayRest = merged.shiftHours === 12 && Boolean(merged.allowShortDayRest);
   merged.holidayZOvertime = merged.shiftHours === 8 && Boolean(merged.holidayZOvertime);
-  // „Doar T1” (8h, o singură tură) pornește cu rotația strictă activată (weekend/sărbători = Z
-  // suplimentar), dacă nu a fost setată explicit.
+
+  const nonNeg = (v: number, fallback = 0) =>
+    Number.isFinite(v) ? Math.max(0, Math.round(v)) : fallback;
+
+  merged.weekdayDayMin = nonNeg(merged.weekdayDayMin);
+  merged.weekdayDayMax = Math.max(merged.weekdayDayMin, nonNeg(merged.weekdayDayMax));
+  merged.weekendDayMin = nonNeg(merged.weekendDayMin);
+  merged.weekendDayMax = Math.max(merged.weekendDayMin, nonNeg(merged.weekendDayMax));
+
+  merged.weekdayAfternoonMin = nonNeg(merged.weekdayAfternoonMin);
+  merged.weekdayAfternoonMax = Math.max(
+    merged.weekdayAfternoonMin,
+    nonNeg(merged.weekdayAfternoonMax),
+  );
+  merged.weekendAfternoonMin = nonNeg(merged.weekendAfternoonMin);
+  merged.weekendAfternoonMax = Math.max(
+    merged.weekendAfternoonMin,
+    nonNeg(merged.weekendAfternoonMax),
+  );
+
+  // „Doar T1” (8h, o singură tură) are mereu rotația strictă activă (weekend/sărbători = Z suplimentar).
   const t1Only = merged.shiftHours === 8 && weeklyRotationKinds(merged).length === 1;
-  merged.strictRotation =
-    merged.strictRotation === undefined
-      ? t1Only
+  merged.strictRotation = t1Only
+    ? true
+    : merged.strictRotation === undefined
+      ? false
       : Boolean(merged.strictRotation) && supportsStrictRotation(merged) !== null;
-  merged.weekdayAfternoonMin = Number.isFinite(merged.weekdayAfternoonMin)
-    ? Math.max(0, merged.weekdayAfternoonMin)
-    : 0;
-  merged.weekdayAfternoonMax = Number.isFinite(merged.weekdayAfternoonMax)
-    ? Math.max(0, merged.weekdayAfternoonMax)
-    : 0;
-  merged.weekendAfternoonMin = Number.isFinite(merged.weekendAfternoonMin)
-    ? Math.max(0, merged.weekendAfternoonMin)
-    : 0;
-  merged.weekendAfternoonMax = Number.isFinite(merged.weekendAfternoonMax)
-    ? Math.max(0, merged.weekendAfternoonMax)
-    : 0;
+
   if (!merged.hasNights) {
     merged.nightMin = 0;
     merged.nightMax = 0;
     merged.monthlyNights = 0;
     merged.weeklyNights = 0;
+  } else {
+    merged.nightMin = nonNeg(merged.nightMin);
+    merged.nightMax = Math.max(merged.nightMin, nonNeg(merged.nightMax));
+    merged.monthlyNights = nonNeg(merged.monthlyNights);
+    merged.weeklyNights = nonNeg(merged.weeklyNights);
   }
   return merged;
 }

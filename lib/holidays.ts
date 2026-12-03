@@ -39,7 +39,12 @@ export function orthodoxEaster(year: number): Date {
   return date;
 }
 
+const holidayMapCache = new Map<number, Record<string, string>>();
+const holidayMapWithNextCache = new Map<number, Record<string, string>>();
+
 export function holidayMap(year: number): Record<string, string> {
+  const cached = holidayMapCache.get(year);
+  if (cached) return cached;
   const h: Record<string, string> = {};
   const add = (m: number, d: number, name: string) => {
     h[iso(year, m - 1, d)] = name;
@@ -70,6 +75,7 @@ export function holidayMap(year: number): Record<string, string> {
     x.setDate(x.getDate() + offset);
     h[iso(x.getFullYear(), x.getMonth(), x.getDate())] = name;
   }
+  holidayMapCache.set(year, h);
   return h;
 }
 
@@ -78,7 +84,11 @@ export function holidayMap(year: number): Record<string, string> {
  * (19:00–07:00) accurately recognize January 1 (Anul Nou) as a legal holiday.
  */
 export function holidayMapWithNextYear(year: number): Record<string, string> {
-  return { ...holidayMap(year), ...holidayMap(year + 1) };
+  const cached = holidayMapWithNextCache.get(year);
+  if (cached) return cached;
+  const combined = { ...holidayMap(year), ...holidayMap(year + 1) };
+  holidayMapWithNextCache.set(year, combined);
+  return combined;
 }
 
 export function weekKey(date: Date): string {
@@ -130,40 +140,17 @@ export function computePremiumSplit(
   if (shift !== "Z" && shift !== "N" && shift !== "T1" && shift !== "T2" && shift !== "T3") {
     return { before: 0, after: 0 };
   }
-  const start = new Date(date);
-  let startHour = 7;
-  let totalMinutes = 720;
-  if (shift === "Z") {
-    startHour = 7;
-    totalMinutes = 720;
-  } else if (shift === "N") {
-    startHour = 19;
-    totalMinutes = 720;
-  } else if (shift === "T1") {
-    startHour = 7;
-    totalMinutes = 480;
-  } else if (shift === "T2") {
-    startHour = 14;
-    totalMinutes = 480;
-  } else if (shift === "T3") {
-    // 22:00–07:00 (counted as 8h paid night shift, 22:00–06:00 window)
-    startHour = 22;
-    totalMinutes = 480;
+  const daySpecial = isSpecialMoment(date, holidays);
+  if (shift === "Z") return { before: daySpecial ? 12 : 0, after: 0 };
+  if (shift === "T1" || shift === "T2") return { before: daySpecial ? 8 : 0, after: 0 };
+
+  const next = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1);
+  const nextSpecial = isSpecialMoment(next, holidays);
+  if (shift === "N") {
+    return { before: daySpecial ? 5 : 0, after: nextSpecial ? 7 : 0 };
   }
-  start.setHours(startHour, 0, 0, 0);
-  let beforeMinutes = 0;
-  let afterMinutes = 0;
-  const startDay = start.getDate();
-  for (let i = 0; i < totalMinutes; i++) {
-    const x = new Date(start.getTime() + i * 60000 + 30000);
-    if (!isSpecialMoment(x, holidays)) continue;
-    if (x.getDate() === startDay) beforeMinutes++;
-    else afterMinutes++;
-  }
-  return {
-    before: Math.round((beforeMinutes / 60) * 100) / 100,
-    after: Math.round((afterMinutes / 60) * 100) / 100,
-  };
+  // T3: 22:00–07:00 (8h plătite, fereastra 22:00–06:00 → 2h înainte și 6h după miezul nopții)
+  return { before: daySpecial ? 2 : 0, after: nextSpecial ? 6 : 0 };
 }
 
 export interface PremiumTable {

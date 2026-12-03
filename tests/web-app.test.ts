@@ -11,11 +11,13 @@ import {
   weekKey,
   previousMonthPremium,
 } from "../lib/holidays.ts";
+import { buildScheduleCsv, sanitizeCsvCell } from "../lib/csv.ts";
 import { buildShiftIcs, icsFileName } from "../lib/ics.ts";
 import { buildGroups } from "../lib/groups.ts";
 import { computePersonNorm } from "../lib/norm.ts";
 import { locationRulesFromPreset } from "../lib/presets.ts";
 import { holidayDayIndexes, monthOvertime } from "../lib/overtime.ts";
+import { findReplacements } from "../lib/replacement.ts";
 import { rotationMode } from "../lib/rotation.ts";
 import { moveStaff } from "../lib/staff-move.ts";
 import { restConflicts, shortDayRestDays, shortNightRestDays, staffShiftReader } from "../lib/rest-rules.ts";
@@ -25,7 +27,9 @@ import {
   loadMonthData,
   normalizeStaffList,
   parseBackupJson,
+  saveMonthData,
 } from "../lib/storage.ts";
+import { buildWhatsAppSummary } from "../lib/whatsapp.ts";
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_STAFF,
@@ -35,6 +39,7 @@ import {
   RULES_8H_TWO_SHIFTS,
   normalizeRules,
   shiftKey,
+  type Schedule,
   type StaffCategory,
 } from "../lib/types.ts";
 import { validateSchedule } from "../lib/validator.ts";
@@ -316,7 +321,7 @@ test("ICS export: shifts, overnight end date, leave as all-day, stable UIDs, esc
   );
   assert.ok(text.includes("DTSTART;VALUE=DATE:20261207\r\nDTEND;VALUE=DATE:20261208"));
   assert.ok(text.includes("UID:shiftmanager-p1-2026-12-02@shiftmanager"));
-  assert.ok(text.includes("X-WR-CALNAME:Ture Ana\\, Maria\; Pop"));
+  assert.ok(text.includes("X-WR-CALNAME:Ture Ana\\, Maria\\; Pop"));
   assert.ok(text.includes("DTSTAMP:20261201T100000Z"));
   for (const line of text.split("\r\n")) {
     assert.ok(new TextEncoder().encode(line).length <= 75, `linie prea lungă: ${line}`);
@@ -731,7 +736,7 @@ test("generator uses Z after Z at most once per person per month, only when enab
     const rules = { ...base, allowShortDayRest: allow };
     let missing = 0;
     let exceptions = 0;
-    let previous: Record<string, string> = {};
+    let previous: Schedule = {};
     for (let month = 0; month < 6; month++) {
       const schedule = generateSchedule(2026, month, {}, staff, {}, rules, previous);
       const validation = validateSchedule(2026, month, schedule, staff, {}, rules, previous);
@@ -762,7 +767,7 @@ test("overtime follows the person's format: T1 person in a 12h category earns 12
   const prefs = { [person.id]: { unavailable: [], preferred: [], preferredShift: "T1" as const } };
   const dates = monthDays(2026, 11);
   const holidays = holidayMapWithNextYear(2026);
-  const base: Record<string, string> = {};
+  const base: Schedule = {};
   const nonWorkdays: number[] = [];
   dates.forEach((d, i) => {
     const workday = d.getDay() > 0 && d.getDay() < 6 && !holidays[iso(2026, 11, d.getDate())];
@@ -772,7 +777,7 @@ test("overtime follows the person's format: T1 person in a 12h category earns 12
 
   let previousOvertime = -1;
   for (const k of [0, 1, 2, 3]) {
-    const schedule = { ...base };
+    const schedule: Schedule = { ...base };
     nonWorkdays.slice(0, k).forEach((i) => (schedule[shiftKey(person.id, i)] = "Z"));
     const stats = validateSchedule(2026, 11, schedule, staff, prefs, cat.rules).stats[person.id];
     assert.equal(stats.overtime, 12 * k, `${k} Z → ${12 * k}h suplimentare`);
@@ -783,7 +788,7 @@ test("overtime follows the person's format: T1 person in a 12h category earns 12
 
   // T1 lucrat sâmbătă/duminică de o persoană cu program fix luni–vineri: nu e oră suplimentară
   // (în weekend se lucrează doar Z), ci depășire de normă semnalată cu avertisment.
-  const weekend = { ...base, [shiftKey(person.id, nonWorkdays[0])]: "T1" };
+  const weekend: Schedule = { ...base, [shiftKey(person.id, nonWorkdays[0])]: "T1" };
   const weekendResult = validateSchedule(2026, 11, weekend, staff, prefs, cat.rules);
   assert.equal(weekendResult.stats[person.id].overtime, 0);
   assert.equal(weekendResult.stats[person.id].diff, 8);
@@ -865,4 +870,151 @@ test("moveStaff: reorder, move to another point, move to another category (reset
   // fără schimbare
   assert.equal(moveStaff(staff, prefs, "a", { staffId: "a", categoryId: "c1" }), null);
   assert.equal(moveStaff(staff, prefs, "a", { staffId: "b", after: false, categoryId: "c1", locationId: "P1" }), null);
+});
+
+test("v2: normalizeRules enforces max >= min and strictRotation on T1-only", () => {
+  const fixed = normalizeRules({
+    ...RULES_12H_FULL,
+    weekdayDayMin: 5,
+    weekdayDayMax: 2,
+    nightMin: 3,
+    nightMax: 1,
+  });
+  assert.equal(fixed.weekdayDayMax, 5);
+  assert.equal(fixed.nightMax, 3);
+
+  const t1 = normalizeRules({ ...RULES_8H_DAY_ONLY, strictRotation: false });
+  assert.equal(t1.strictRotation, true);
+});
+
+test("v2: Z Z liber liber person inside 12h allowShortDayRest category gets no false warnings", () => {
+  const staff = DEFAULT_STAFF.filter((m) => m.categoryId === "cat-asistenti");
+  const rules = { ...RULES_12H_FULL, allowShortDayRest: true };
+  const prefs = {
+    [staff[0].id]: { unavailable: [], preferred: [], preferredShift: "Z" as const },
+  };
+  const schedule = generateSchedule(2026, 11, {}, staff, prefs, rules);
+  const val = validateSchedule(2026, 11, schedule, staff, prefs, rules);
+  assert.ok(
+    !val.warnings.some((w) => w.includes(staff[0].name) && w.includes("excepții de repaus")),
+    "persoana cu Z Z liber liber nu primește avertismente false de shortDayRest",
+  );
+});
+
+test("v2: pinned work shifts are preserved by regeneration and persisted in v4 backup", () => {
+  const staff = DEFAULT_STAFF.filter((m) => m.categoryId === "cat-asistenti");
+  const pinKey = shiftKey(staff[0].id, 6);
+  const pinnedKeys = new Set([pinKey]);
+  const schedule = generateForCategories(
+    2026,
+    9,
+    { [pinKey]: "N" },
+    DEFAULT_CATEGORIES,
+    DEFAULT_STAFF,
+    {},
+    {},
+    {},
+    "cat-asistenti",
+    {},
+    { pinnedKeys },
+  );
+  assert.equal(schedule[pinKey], "N", "tura blocată N este păstrată exact în ziua 7");
+
+  const storage = new MemoryStorage();
+  saveMonthData(storage, 2026, 9, {
+    schedule,
+    prefs: {},
+    versions: [],
+    pinned: [pinKey],
+  });
+  const loaded = loadMonthData(storage, 2026, 9, DEFAULT_STAFF);
+  assert.deepEqual(loaded.pinned, [pinKey]);
+
+  const backup = exportFullBackup(storage, DEFAULT_CATEGORIES, DEFAULT_STAFF, 2026, 9, loaded);
+  // Inject invalid month key to verify rejection in parseBackupJson
+  const raw = JSON.parse(JSON.stringify(backup));
+  raw.months["2026-15"] = { schedule: {}, prefs: {}, versions: [] };
+  const parsed = parseBackupJson(JSON.stringify(raw));
+  assert.deepEqual(parsed.importedMonths["2026-9"].pinned, [pinKey]);
+  assert.equal(parsed.importedMonths["2026-15"], undefined, "lunile invalide (>11) sunt ignorate");
+});
+
+test("v2: seeded generation creates alternative valid schedules and per-location regen isolates work point", () => {
+  const staff = DEFAULT_STAFF.filter((m) => m.categoryId === "cat-asistenti");
+  const v1 = generateSchedule(2026, 9, {}, staff, {}, RULES_12H_FULL, {}, {}, {}, { seed: 0 });
+  const v2 = generateSchedule(2026, 9, {}, staff, {}, RULES_12H_FULL, {}, {}, {}, { seed: 3 });
+  const diffs = Object.keys({ ...v1, ...v2 }).filter((k) => v1[k] !== v2[k]);
+  assert.ok(diffs.length > 0, "seed-ul diferit generează o variantă distinctă");
+
+  const cat = twoPointCategory();
+  const team = DEFAULT_STAFF.slice(0, 8).map((m) => ({ ...m, categoryId: cat.id }));
+  const prefs: Record<string, { unavailable: number[]; preferred: number[]; preferredShift: "any"; locationId: string }> = {};
+  team.forEach((m, i) => {
+    prefs[m.id] = { unavailable: [], preferred: [], preferredShift: "any", locationId: i < 2 ? "A" : "B" };
+  });
+  const initial = { [shiftKey(team[0].id, 0)]: "Z" as const };
+  const onlyB = generateForCategories(2026, 11, initial, [cat], team, prefs, {}, {}, cat.id, {}, {
+    targetLocationId: "B",
+  });
+  assert.equal(onlyB[shiftKey(team[0].id, 0)], "Z", "Punctul A rămâne neatins când regenerezi doar Punctul B");
+  assert.equal(onlyB[shiftKey(team[0].id, 1)], undefined);
+  assert.ok(Object.keys(onlyB).some((k) => k.startsWith(`${team[2].id}:`)), "Punctul B a fost generat");
+});
+
+test("v2: replacement assistant ranks clean colleagues first and flags rest conflicts", () => {
+  const team = DEFAULT_STAFF.slice(0, 4);
+  const schedule = {
+    [shiftKey(team[0].id, 10)]: "Z" as const,
+    [shiftKey(team[1].id, 9)]: "N" as const, // conflict de repaus în ziua 10 (i+1 după noapte)
+    [shiftKey(team[2].id, 10)]: "C" as const, // deja în concediu (exclus)
+    // team[3] este complet liber și eligibil
+  };
+  const candidates = findReplacements({
+    year: 2026,
+    month: 9,
+    dayIndex: 10,
+    targetStaffId: team[0].id,
+    shift: "Z",
+    schedule,
+    staff: team,
+    prefs: {},
+    rules: RULES_12H_FULL,
+  });
+  assert.equal(candidates.length, 2, "exclude persoana țintă și persoana deja în C");
+  assert.equal(candidates[0].member.id, team[3].id);
+  assert.equal(candidates[0].clean, true);
+  assert.equal(candidates[1].member.id, team[1].id);
+  assert.equal(candidates[1].clean, false);
+  assert.ok(candidates[1].issues[0].includes("Conflict de repaus"));
+});
+
+test("v2: CSV export sanitizes formulas and WhatsApp summary formats shifts cleanly", () => {
+  assert.equal(sanitizeCsvCell("=CMD()"), `"'=CMD()"`);
+  assert.equal(sanitizeCsvCell("Ana Pop"), `"Ana Pop"`);
+
+  const staff = [{ id: "s1", name: "=Ion", categoryId: "cat-asistenti" }];
+  const schedule = { "s1:0": "Z" as const, "s1:2": "R" as const, "s1:4": "L" as const };
+  const val = validateSchedule(2026, 9, schedule, staff, {}, DEFAULT_CATEGORIES[0].rules);
+  const csv = buildScheduleCsv({
+    dates: monthDays(2026, 9),
+    categories: [DEFAULT_CATEGORIES[0]],
+    staff,
+    prefs: {},
+    schedule,
+    stats: val.stats,
+  });
+  assert.ok(csv.includes(`"'=Ion"`), "formula din nume este neutralizată");
+  assert.ok(csv.includes(`"Libere (L)"`) && csv.includes(`"Compensatorii (R)"`));
+
+  const wa = buildWhatsAppSummary({
+    staffName: "Ana Pop",
+    year: 2026,
+    month: 9,
+    schedule: { "s1:0": "Z", "s1:3": "N" },
+    staffId: "s1",
+    stats: val.stats.s1,
+    locationName: "Punct B",
+  });
+  assert.ok(wa.includes("*Program Ana Pop*") && wa.includes("Octombrie 2026 (Punct B)"));
+  assert.ok(wa.includes("*Z*") && wa.includes("*N*"));
 });

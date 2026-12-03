@@ -230,7 +230,7 @@ export function validateSchedule(
       }
     }
 
-    if (restOpts.allowShortDayRest) {
+    if (restOpts.allowShortDayRest && !pattern) {
       const dayExceptions = shortDayRestDays(reader, dates.length);
       if (dayExceptions.length > 1) {
         for (const day of dayExceptions) {

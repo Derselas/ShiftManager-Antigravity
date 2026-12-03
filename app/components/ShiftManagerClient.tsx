@@ -1,9 +1,10 @@
 "use client";
-/* eslint-disable react-hooks/set-state-in-effect -- localStorage is loaded when the selected month changes */
 
-import { Fragment, type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CATEGORY_THEMES } from "@/lib/category-theme";
+import { buildScheduleCsv } from "@/lib/csv";
 import { generateForCategories } from "@/lib/generator";
+import { buildGroups, rulesForStaff, staffLocation } from "@/lib/groups";
 import {
   DAYS,
   holidayMapWithNextYear,
@@ -11,16 +12,29 @@ import {
   iso,
   MONTHS,
   monthDays,
-  parseDays,
 } from "@/lib/holidays";
-import { countMonthWorkingDays } from "@/lib/norm";
+import { buildShiftIcs, icsFileName } from "@/lib/ics";
+import { countMonthWorkingDays, effectivePersonShiftHours } from "@/lib/norm";
+import { monthOvertime } from "@/lib/overtime";
+import { findReplacements } from "@/lib/replacement";
+import { isWorkShift } from "@/lib/rest-rules";
+import { rotationMode } from "@/lib/rotation";
+import {
+  HOTKEY_TO_SHIFT,
+  SHIFT_CYCLE_ORDER,
+  SHIFTS_META,
+  shiftBadgeStyle,
+} from "@/lib/shifts-meta";
+import { moveStaff, type StaffMoveTarget } from "@/lib/staff-move";
 import {
   ensureMigratedStorage,
   exportFullBackup,
+  getLastBackupAt,
   loadMonthData,
   parseBackupJson,
   saveCategoriesAndStaff,
   saveMonthData,
+  setLastBackupAt,
 } from "@/lib/storage";
 import {
   createCategoryId,
@@ -36,46 +50,43 @@ import {
   type Preferences,
   type Rules,
   type Schedule,
+  type Shift,
   type StaffCategory,
   type StaffMember,
-  type WorkLocation,
   type ValidationResult,
   type Version,
+  type WorkLocation,
 } from "@/lib/types";
 import { validateSchedule } from "@/lib/validator";
 import { APP_AUTHOR, APP_VERSION } from "@/lib/version";
-import { buildShiftIcs, icsFileName } from "@/lib/ics";
-import { buildGroups, rulesForStaff, staffLocation } from "@/lib/groups";
-import { moveStaff, type StaffMoveTarget } from "@/lib/staff-move";
-import { effectivePersonShiftHours } from "@/lib/norm";
-import { monthOvertime } from "@/lib/overtime";
-import { isT1OnlyFormat, supportsStrictRotation } from "@/lib/rotation";
+import { buildWhatsAppSummary } from "@/lib/whatsapp";
 import { CategoryModal } from "./CategoryModal";
+import { ConfirmDialog, type DialogState } from "./ConfirmDialog";
+import { ReplacementModal } from "./ReplacementModal";
+import { RulesPanel, type RulesTarget } from "./RulesPanel";
 import { ShiftLegend } from "./ShiftLegend";
+import { StaffPanel } from "./StaffPanel";
+import { StatsPanel } from "./StatsPanel";
 
-interface DialogState {
-  title: string;
-  message: string;
-  confirmLabel?: string;
-  danger?: boolean;
-  infoOnly?: boolean;
-  onConfirm?: () => void;
+type PaintMode =
+  | "cycle"
+  | Shift
+  | "clear"
+  | "pin"
+  | "replace";
+
+interface ReplacementContext {
+  member: StaffMember;
+  dayIndex: number;
+  shift: Shift;
+  groupKey: string;
 }
 
-const NUMERIC_RULE_FIELDS: [string, keyof Rules, "day" | "afternoon" | "night"][] = [
-  ["Zi / Dimineață lucrătoare min", "weekdayDayMin", "day"],
-  ["Zi / Dimineață lucrătoare max", "weekdayDayMax", "day"],
-  ["Zi / Dimineață weekend min", "weekendDayMin", "day"],
-  ["Zi / Dimineață weekend max", "weekendDayMax", "day"],
-  ["După-masă (T2) lucrătoare min", "weekdayAfternoonMin", "afternoon"],
-  ["După-masă (T2) lucrătoare max", "weekdayAfternoonMax", "afternoon"],
-  ["După-masă (T2) weekend min", "weekendAfternoonMin", "afternoon"],
-  ["După-masă (T2) weekend max", "weekendAfternoonMax", "afternoon"],
-  ["Noapte minim", "nightMin", "night"],
-  ["Noapte maxim", "nightMax", "night"],
-  ["Nopți / lună", "monthlyNights", "night"],
-  ["Nopți / săptămână", "weeklyNights", "night"],
-];
+interface WarningEntry {
+  text: string;
+  cellKey?: string;
+  staffId?: string;
+}
 
 function downloadFile(name: string, text: string, type: string) {
   const a = document.createElement("a");
@@ -89,45 +100,75 @@ function downloadFile(name: string, text: string, type: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function formatBackupFreshness(isoDate: string | null): { label: string; warn: boolean } {
+  if (!isoDate) return { label: "Fără backup JSON încă", warn: true };
+  const diffDays = Math.floor((Date.now() - new Date(isoDate).getTime()) / (24 * 60 * 60 * 1000));
+  if (diffDays <= 0) return { label: "Backup azi", warn: false };
+  if (diffDays === 1) return { label: "Backup ieri", warn: false };
+  if (diffDays <= 7) return { label: `Backup acum ${diffDays} zile`, warn: false };
+  return { label: `Backup acum ${diffDays} zile`, warn: true };
+}
+
 export function ShiftManagerClient() {
-  const now = new Date();
-  const [year, setYear] = useState(now.getFullYear());
-  const [month, setMonth] = useState(now.getMonth());
+  const [year, setYear] = useState(() => new Date().getFullYear());
+  const [month, setMonth] = useState(() => new Date().getMonth());
   const [categories, setCategories] = useState<StaffCategory[]>(DEFAULT_CATEGORIES);
   const [staff, setStaff] = useState<StaffMember[]>(DEFAULT_STAFF);
-  /** "all" = Grafic comun cu toate categoriile, sau ID-ul unei categorii pentru pagina ei dedicată */
   const [activePage, setActivePage] = useState<"all" | string>("all");
   const [rulesEditCatId, setRulesEditCatId] = useState<string>(DEFAULT_CATEGORIES[0].id);
 
   const [schedule, setSchedule] = useState<Schedule>({});
   const [prefs, setPrefs] = useState<Preferences>({});
   const [versions, setVersions] = useState<Version[]>([]);
+  const [pinnedCells, setPinnedCells] = useState<Set<string>>(() => new Set());
   const [adjacent, setAdjacent] = useState<{ previous: Schedule; following: Schedule }>({
     previous: {},
     following: {},
   });
 
   const [panel, setPanel] = useState<"staff" | "rules" | "stats" | null>(null);
-  const [paintShift, setPaintShift] = useState<"cycle" | "Z" | "N" | "T1" | "T2" | "T3" | "C" | "L" | "R" | "clear">("cycle");
+  const [paintShift, setPaintShift] = useState<PaintMode>("cycle");
+  const [staffSearch, setStaffSearch] = useState("");
+  const [hoverDay, setHoverDay] = useState<number | null>(null);
+  const [flashTarget, setFlashTarget] = useState<string | null>(null);
+  const [variantSeed, setVariantSeed] = useState(0);
+  const [lastBackupAt, setLastBackupAtState] = useState<string | null>(null);
+
   const [newName, setNewName] = useState("");
   const [newMemberCatId, setNewMemberCatId] = useState<string>(DEFAULT_CATEGORIES[0].id);
   const [dragKey, setDragKey] = useState<string | null>(null);
-  // Tragerea persoanelor (reordonare / mutare între categorii și puncte de lucru).
   const [dragStaffId, setDragStaffId] = useState<string | null>(null);
-  const [dropHint, setDropHint] = useState<{ staffId?: string; groupKey?: string; after?: boolean } | null>(null);
+  const [dropHint, setDropHint] = useState<{
+    staffId?: string;
+    groupKey?: string;
+    after?: boolean;
+  } | null>(null);
   const [status, setStatus] = useState("Salvat local în browser");
   const [past, setPast] = useState<Schedule[]>([]);
   const [future, setFuture] = useState<Schedule[]>([]);
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [replacementCtx, setReplacementCtx] = useState<ReplacementContext | null>(null);
   const [categoryModal, setCategoryModal] = useState<
     { open: true; editing: StaffCategory | null } | { open: false }
   >({ open: false });
 
+  // Stări interne pentru hidratare curată (fără race condition pe `staff`) și pictare continuă.
+  const [globalHydrated, setGlobalHydrated] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-  const hydratedGlobalRef = useRef(false);
   const loadedMonthRef = useRef<string | null>(null);
-  const activeMonthId = monthKey(year, month);
+  const staffRef = useRef<StaffMember[]>(staff);
+  const scheduleRef = useRef<Schedule>(schedule);
+  const paintingRef = useRef<{ active: boolean; mode: PaintMode } | null>(null);
 
+  useEffect(() => {
+    staffRef.current = staff;
+  }, [staff]);
+
+  useEffect(() => {
+    scheduleRef.current = schedule;
+  }, [schedule]);
+
+  const activeMonthId = monthKey(year, month);
   const dates = useMemo(() => monthDays(year, month), [year, month]);
   const holidays = useMemo(() => holidayMapWithNextYear(year), [year]);
   const workingDays = useMemo(() => countMonthWorkingDays(dates, holidays), [dates, holidays]);
@@ -143,14 +184,14 @@ export function ShiftManagerClient() {
   );
 
   const visibleStaff = useMemo(
-    () =>
-      activeCategory ? staff.filter((m) => m.categoryId === activeCategory.id) : staff,
+    () => (activeCategory ? staff.filter((m) => m.categoryId === activeCategory.id) : staff),
     [activeCategory, staff],
   );
 
-  // Ținta panoului „Reguli”: o categorie sau un punct de lucru al ei.
-  const rulesTargets = useMemo(() => {
-    const list: { key: string; label: string; categoryId: string; locationId?: string; rules: Rules }[] = [];
+  const searchNorm = staffSearch.trim().toLowerCase();
+
+  const rulesTargets: RulesTarget[] = useMemo(() => {
+    const list: RulesTarget[] = [];
     for (const c of visibleCategories) {
       if (c.locations && c.locations.length > 0) {
         for (const l of c.locations) {
@@ -176,33 +217,36 @@ export function ShiftManagerClient() {
     return map;
   }, [categories]);
 
-  // Hydrate categories & staff from browser localStorage
+  // 1. Hydrate global categories & staff once on mount.
   useEffect(() => {
-    hydratedGlobalRef.current = false;
     try {
       const migrated = ensureMigratedStorage(localStorage);
+      staffRef.current = migrated.staff;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time browser localStorage hydration on mount
       setCategories(migrated.categories);
       setStaff(migrated.staff);
       if (migrated.categories[0]) {
         setRulesEditCatId(migrated.categories[0].id);
         setNewMemberCatId(migrated.categories[0].id);
       }
+      setLastBackupAtState(getLastBackupAt(localStorage));
     } catch {
       // Fallback to defaults
     }
-    const timer = setTimeout(() => {
-      hydratedGlobalRef.current = true;
-    }, 0);
-    return () => clearTimeout(timer);
+    setGlobalHydrated(true);
   }, []);
 
-  // Load selected month + adjacent months from browser localStorage
+  // 2. Load selected month + adjacent months ONLY when month changes (NOT when staff edits happen!).
   useEffect(() => {
+    if (!globalHydrated) return;
     loadedMonthRef.current = null;
+    const currentStaff = staffRef.current;
     try {
-      const current = loadMonthData(localStorage, year, month, staff);
+      const current = loadMonthData(localStorage, year, month, currentStaff);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- loading month state from browser localStorage
       setSchedule(current.schedule);
       setVersions(current.versions);
+      setPinnedCells(new Set(current.pinned ?? []));
 
       const prevDate = new Date(year, month - 1, 1);
       const nextDate = new Date(year, month + 1, 1);
@@ -210,14 +254,16 @@ export function ShiftManagerClient() {
         localStorage,
         prevDate.getFullYear(),
         prevDate.getMonth(),
-        staff,
+        currentStaff,
       );
       const previous = previousData.schedule;
-      // Punctul de lucru se păstrează de la o lună la alta, până îl schimbi.
       const inheritedPrefs = { ...current.prefs };
       for (const [id, p] of Object.entries(previousData.prefs)) {
         if (p.locationId && !inheritedPrefs[id]?.locationId) {
-          inheritedPrefs[id] = { ...(inheritedPrefs[id] ?? EMPTY_PREFERENCE), locationId: p.locationId };
+          inheritedPrefs[id] = {
+            ...(inheritedPrefs[id] ?? EMPTY_PREFERENCE),
+            locationId: p.locationId,
+          };
         }
       }
       setPrefs(inheritedPrefs);
@@ -225,45 +271,61 @@ export function ShiftManagerClient() {
         localStorage,
         nextDate.getFullYear(),
         nextDate.getMonth(),
-        staff,
+        currentStaff,
       ).schedule;
       setAdjacent({ previous, following });
     } catch {
       setSchedule({});
       setPrefs({});
       setVersions([]);
+      setPinnedCells(new Set());
       setAdjacent({ previous: {}, following: {} });
     }
     setPast([]);
     setFuture([]);
+    setVariantSeed(0);
     const timer = setTimeout(() => {
       loadedMonthRef.current = activeMonthId;
     }, 0);
     return () => clearTimeout(timer);
-  }, [year, month, activeMonthId, staff]);
+  }, [globalHydrated, year, month, activeMonthId]);
 
-  // Persist current month
+  // 3. Persist current month
   useEffect(() => {
     if (loadedMonthRef.current !== activeMonthId) return;
     try {
-      saveMonthData(localStorage, year, month, { schedule, prefs, versions });
+      saveMonthData(localStorage, year, month, {
+        schedule,
+        prefs,
+        versions,
+        pinned: [...pinnedCells],
+      });
     } catch {
-      setStatus("Eroare la salvarea locală");
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- surface storage quota error in status bar
+      setStatus("Spațiu localStorage plin — exportă backup JSON");
     }
-  }, [schedule, prefs, versions, year, month, activeMonthId]);
+  }, [schedule, prefs, versions, pinnedCells, year, month, activeMonthId]);
 
-  // Persist categories & staff
+  // 4. Persist categories & staff
   useEffect(() => {
-    if (!hydratedGlobalRef.current) return;
+    if (!globalHydrated) return;
     try {
       saveCategoriesAndStaff(localStorage, categories, staff);
     } catch {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- surface storage quota error in status bar
       setStatus("Eroare la salvarea setărilor");
     }
-  }, [categories, staff]);
+  }, [globalHydrated, categories, staff]);
 
-  // Validate each visible category independently according to its own rules
-  // Grupuri de lucru: câte unul pe punct de lucru (sau pe categorie, dacă nu are puncte).
+  // End click-drag painting on mouseup anywhere
+  useEffect(() => {
+    const stopPaint = () => {
+      paintingRef.current = null;
+    };
+    window.addEventListener("mouseup", stopPaint);
+    return () => window.removeEventListener("mouseup", stopPaint);
+  }, []);
+
   const groups = useMemo(
     () => buildGroups(visibleCategories, staff, prefs),
     [visibleCategories, staff, prefs],
@@ -287,11 +349,6 @@ export function ShiftManagerClient() {
     return map;
   }, [groups, year, month, schedule, prefs, adjacent]);
 
-  const combinedWarnings = useMemo(
-    () => groups.flatMap((g) => validationsByGroup[g.key]?.warnings ?? []),
-    [groups, validationsByGroup],
-  );
-
   const combinedCellWarnings = useMemo(() => {
     const out: Record<string, string[]> = {};
     for (const g of groups) {
@@ -308,12 +365,34 @@ export function ShiftManagerClient() {
     return out;
   }, [groups, validationsByGroup]);
 
-  // Ore suplimentare (Z în sărbători legale, format 8h) din lunile anterioare, pentru
-  // rotația sărbătorilor și soldul de recuperare (calculat în funcție de lunile salvate).
+  // Construim lista de avertismente cu legătură către celula/persoana afectată pentru jump-to-cell.
+  const warningEntries: WarningEntry[] = useMemo(() => {
+    const entries: WarningEntry[] = [];
+    for (const g of groups) {
+      const val = validationsByGroup[g.key];
+      if (!val) continue;
+      const cellMap = new Map<string, string>();
+      for (const [k, msgs] of Object.entries(val.cellWarnings)) {
+        for (const msg of msgs) cellMap.set(msg, k);
+      }
+      const prefix = groups.length > 1 ? `[${g.label}] ` : "";
+      for (const text of val.warnings) {
+        const clean = prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
+        const cellKey = cellMap.get(clean);
+        const matchedStaff = cellKey
+          ? cellKey.slice(0, cellKey.lastIndexOf(":"))
+          : g.staff.find((m) => clean.startsWith(m.name))?.id;
+        entries.push({ text, cellKey, staffId: matchedStaff });
+      }
+    }
+    return entries;
+  }, [groups, validationsByGroup]);
+
+  // Ore suplimentare din ultimele 24 luni (memoizat fără recalcul inutil la alte schimbări).
   const overtimeHistory = useMemo(() => {
     const earned: Record<string, number> = {};
     const recovered: Record<string, number> = {};
-    // Se judecă după formatul persoanei: un T1 dintr-o categorie de 12h câștigă tot ore suplimentare.
+    if (!globalHydrated) return { earned, recovered };
     const eligible = staff.filter((m) => {
       const cat = staffCategoryMap.get(m.categoryId);
       if (!cat) return false;
@@ -336,57 +415,66 @@ export function ShiftManagerClient() {
       }
     }
     return { earned, recovered };
-  }, [staff, staffCategoryMap, prefs, year, month]);
+  }, [globalHydrated, staff, staffCategoryMap, prefs, year, month]);
 
   const commit = useCallback(
     (next: Schedule, label = "Salvat local în browser") => {
-      setPast((p) => [...p.slice(-39), schedule]);
+      setPast((p) => [...p.slice(-39), scheduleRef.current]);
       setFuture([]);
       setSchedule(next);
       setStatus(label);
     },
-    [schedule],
+    [],
   );
 
   const undo = useCallback(() => {
     const prev = past.at(-1);
     if (!prev) return;
-    setFuture((f) => [schedule, ...f]);
+    setFuture((f) => [scheduleRef.current, ...f]);
     setSchedule(prev);
     setPast((p) => p.slice(0, -1));
     setStatus("Modificare anulată");
-  }, [past, schedule]);
+  }, [past]);
 
   const redo = useCallback(() => {
     const next = future[0];
     if (!next) return;
-    setPast((p) => [...p, schedule]);
+    setPast((p) => [...p, scheduleRef.current]);
     setSchedule(next);
     setFuture((f) => f.slice(1));
     setStatus("Modificare refăcută");
-  }, [future, schedule]);
+  }, [future]);
 
   const handleExportBackup = useCallback(() => {
     const backup = exportFullBackup(localStorage, categories, staff, year, month, {
       schedule,
       prefs,
       versions,
+      pinned: [...pinnedCells],
     });
     downloadFile(
       `ShiftPulse-backup-${year}-${String(month + 1).padStart(2, "0")}.json`,
       JSON.stringify(backup, null, 2),
       "application/json",
     );
+    try {
+      const nowIso = new Date().toISOString();
+      setLastBackupAt(localStorage, nowIso);
+      setLastBackupAtState(nowIso);
+    } catch {
+      // ignore
+    }
     const count = Object.keys(backup.months).length;
     setStatus(`Backup exportat (${count} ${count === 1 ? "lună" : "luni"})`);
-  }, [categories, staff, year, month, schedule, prefs, versions]);
+  }, [categories, staff, year, month, schedule, prefs, versions, pinnedCells]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       const editing = el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
       if (e.key === "Escape") {
-        if (categoryModal.open) setCategoryModal({ open: false });
+        if (replacementCtx) setReplacementCtx(null);
+        else if (categoryModal.open) setCategoryModal({ open: false });
         else if (dialog) setDialog(null);
         else setPanel(null);
         return;
@@ -412,7 +500,7 @@ export function ShiftManagerClient() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [categoryModal.open, dialog, handleExportBackup, undo, redo]);
+  }, [replacementCtx, categoryModal.open, dialog, handleExportBackup, undo, redo]);
 
   const changeMonth = (delta: number) => {
     const d = new Date(year, month + delta, 1);
@@ -420,43 +508,189 @@ export function ShiftManagerClient() {
     setMonth(d.getMonth());
   };
 
-  const handleCellClick = (member: StaffMember, dayIndex: number) => {
-    const next = { ...schedule };
-    const k = shiftKey(member.id, dayIndex);
-    const current = next[k];
+  const togglePin = useCallback((k: string) => {
+    const shift = scheduleRef.current[k];
+    if (!shift) {
+      setStatus("Doar celulele cu o tură pot fi blocate");
+      return;
+    }
+    setPinnedCells((prev) => {
+      const next = new Set(prev);
+      if (next.has(k)) {
+        next.delete(k);
+        setStatus("Tură deblocată");
+      } else {
+        next.add(k);
+        setStatus("🔒 Tură blocată (se păstrează la regenerare)");
+      }
+      return next;
+    });
+  }, []);
 
-    if (paintShift === "clear") {
-      if (!current) return;
-      delete next[k];
-      commit(next);
+  const applyPaintToCell = useCallback(
+    (k: string, mode: PaintMode, pushUndo: boolean) => {
+      const curr = scheduleRef.current;
+      const existing = curr[k];
+      const next = { ...curr };
+
+      if (mode === "clear") {
+        if (!existing) return;
+        delete next[k];
+        setPinnedCells((prev) => {
+          if (!prev.has(k)) return prev;
+          const copy = new Set(prev);
+          copy.delete(k);
+          return copy;
+        });
+      } else if (mode === "cycle") {
+        if (!existing) {
+          next[k] = SHIFT_CYCLE_ORDER[0];
+        } else {
+          const idx = SHIFT_CYCLE_ORDER.indexOf(existing);
+          if (idx === -1 || idx === SHIFT_CYCLE_ORDER.length - 1) {
+            delete next[k];
+            setPinnedCells((prev) => {
+              if (!prev.has(k)) return prev;
+              const copy = new Set(prev);
+              copy.delete(k);
+              return copy;
+            });
+          } else {
+            next[k] = SHIFT_CYCLE_ORDER[idx + 1];
+          }
+        }
+      } else if (mode !== "pin" && mode !== "replace") {
+        if (pushUndo && existing === mode) {
+          delete next[k];
+          setPinnedCells((prev) => {
+            if (!prev.has(k)) return prev;
+            const copy = new Set(prev);
+            copy.delete(k);
+            return copy;
+          });
+        } else if (existing === mode) {
+          return;
+        } else {
+          next[k] = mode;
+        }
+      } else {
+        return;
+      }
+
+      if (pushUndo) {
+        commit(next);
+      } else {
+        setSchedule(next);
+      }
+    },
+    [commit],
+  );
+
+  const openReplacement = (member: StaffMember, dayIndex: number, groupKeyStr: string) => {
+    const k = shiftKey(member.id, dayIndex);
+    const shift = schedule[k];
+    if (!isWorkShift(shift)) {
+      setStatus("Selectează o tură de lucru (Z, N, T1, T2, T3) pentru a căuta înlocuitor");
+      return;
+    }
+    setReplacementCtx({ member, dayIndex, shift, groupKey: groupKeyStr });
+  };
+
+  const handleCellMouseDown = (
+    e: React.MouseEvent,
+    member: StaffMember,
+    dayIndex: number,
+    groupKeyStr: string,
+  ) => {
+    if (e.button !== 0) return;
+    const k = shiftKey(member.id, dayIndex);
+
+    if (e.altKey || paintShift === "replace") {
+      e.preventDefault();
+      openReplacement(member, dayIndex, groupKeyStr);
+      return;
+    }
+
+    if (paintShift === "pin") {
+      e.preventDefault();
+      togglePin(k);
       return;
     }
 
     if (paintShift !== "cycle") {
-      if (current === paintShift) delete next[k];
-      else next[k] = paintShift;
-      commit(next);
+      e.preventDefault();
+      paintingRef.current = { active: true, mode: paintShift };
+      applyPaintToCell(k, paintShift, true);
+    }
+  };
+
+  const handleCellMouseEnter = (member: StaffMember, dayIndex: number) => {
+    setHoverDay(dayIndex);
+    const paint = paintingRef.current;
+    if (!paint?.active) return;
+    applyPaintToCell(shiftKey(member.id, dayIndex), paint.mode, false);
+  };
+
+  const handleCellClick = (member: StaffMember, dayIndex: number) => {
+    if (paintShift === "cycle") {
+      applyPaintToCell(shiftKey(member.id, dayIndex), "cycle", true);
+    }
+  };
+
+  // Lista ordonată a persoanelor afișate pentru navigare cu săgeți sus/jos.
+  const displayedStaffIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const g of groups) {
+      for (const m of g.staff) {
+        if (!searchNorm || m.name.toLowerCase().includes(searchNorm)) ids.push(m.id);
+      }
+    }
+    return ids;
+  }, [groups, searchNorm]);
+
+  const handleCellKeyDown = (
+    e: ReactKeyboardEvent<HTMLButtonElement>,
+    member: StaffMember,
+    dayIndex: number,
+  ) => {
+    const k = shiftKey(member.id, dayIndex);
+    const key = e.key.toLowerCase();
+
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      let nextRow = displayedStaffIds.indexOf(member.id);
+      let nextDay = dayIndex;
+      if (e.key === "ArrowLeft") nextDay = Math.max(0, dayIndex - 1);
+      if (e.key === "ArrowRight") nextDay = Math.min(dates.length - 1, dayIndex + 1);
+      if (e.key === "ArrowUp") nextRow = Math.max(0, nextRow - 1);
+      if (e.key === "ArrowDown") nextRow = Math.min(displayedStaffIds.length - 1, nextRow + 1);
+      const targetId = displayedStaffIds[nextRow];
+      if (targetId) {
+        const btn = document.querySelector<HTMLButtonElement>(
+          `button[data-cell="${CSS.escape(shiftKey(targetId, nextDay))}"]`,
+        );
+        btn?.focus();
+      }
       return;
     }
 
-    const sequence: ("Z" | "N" | "T1" | "T2" | "T3" | "C" | "L" | "R")[] = [
-      "Z",
-      "N",
-      "T1",
-      "T2",
-      "T3",
-      "C",
-      "L",
-      "R",
-    ];
-    if (!current) {
-      next[k] = sequence[0];
-    } else {
-      const idx = sequence.indexOf(current);
-      if (idx === -1 || idx === sequence.length - 1) delete next[k];
-      else next[k] = sequence[idx + 1];
+    if (e.key === "Delete" || e.key === "Backspace") {
+      e.preventDefault();
+      applyPaintToCell(k, "clear", true);
+      return;
     }
-    commit(next);
+
+    if (key === "p") {
+      e.preventDefault();
+      togglePin(k);
+      return;
+    }
+
+    const mapped = HOTKEY_TO_SHIFT[key];
+    if (mapped && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      applyPaintToCell(k, mapped, true);
+    }
   };
 
   const handleDrop = (targetKey: string) => {
@@ -472,7 +706,8 @@ export function ShiftManagerClient() {
     setDragKey(null);
   };
 
-  const handleGenerate = () => {
+  const runGenerate = (opts?: { seed?: number; targetLocationId?: string; labelOverride?: string }) => {
+    const seed = opts?.seed ?? 0;
     const t0 = performance.now();
     const next = generateForCategories(
       year,
@@ -485,23 +720,40 @@ export function ShiftManagerClient() {
       adjacent.following,
       activeCategory?.id,
       overtimeHistory.earned,
+      {
+        seed,
+        pinnedKeys: pinnedCells,
+        targetLocationId: opts?.targetLocationId,
+      },
     );
     const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
-    const scopeLabel = activeCategory ? activeCategory.name : "toate categoriile";
-    commit(next, `Generat: ${scopeLabel} (${elapsedMs} ms)`);
+    const scopeLabel =
+      opts?.labelOverride ?? (activeCategory ? activeCategory.name : "toate categoriile");
+    const suffix = seed > 0 ? ` · varianta #${seed + 1}` : "";
+    commit(next, `Generat: ${scopeLabel}${suffix} (${elapsedMs} ms)`);
     setVersions((v) =>
       [
         {
           id: Date.now(),
-          label: `${activeCategory ? activeCategory.name : "Toate"} · ${new Date().toLocaleTimeString(
-            "ro-RO",
-            { hour: "2-digit", minute: "2-digit" },
-          )}`,
+          label: `${opts?.labelOverride ?? (activeCategory ? activeCategory.name : "Toate")}${
+            seed > 0 ? ` #${seed + 1}` : ""
+          } · ${new Date().toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit" })}`,
           schedule: next,
         },
         ...v,
       ].slice(0, 8),
     );
+  };
+
+  const handleGenerate = () => {
+    setVariantSeed(0);
+    runGenerate({ seed: 0 });
+  };
+
+  const handleGenerateVariant = () => {
+    const nextSeed = variantSeed + 1;
+    setVariantSeed(nextSeed);
+    runGenerate({ seed: nextSeed });
   };
 
   const handleSaveCategory = (payload: {
@@ -583,7 +835,6 @@ export function ShiftManagerClient() {
         const locations = c.locations.map((l) =>
           l.id === target.locationId ? { ...l, rules: clean } : l,
         );
-        // regulile categoriei urmează primul punct (folosite în titluri și norma afișată)
         return {
           ...c,
           locations,
@@ -591,7 +842,9 @@ export function ShiftManagerClient() {
         };
       }),
     );
-    setStatus(target.locationId ? "Reguli salvate pentru punctul de lucru" : "Reguli salvate pentru categorie");
+    setStatus(
+      target.locationId ? "Reguli salvate pentru punctul de lucru" : "Reguli salvate pentru categorie",
+    );
   };
 
   const handleAddStaff = () => {
@@ -615,13 +868,6 @@ export function ShiftManagerClient() {
     if (!id) return;
     const result = moveStaff(staff, prefs, id, target);
     if (!result) return;
-    // Schimbarea listei de persoane reîncarcă luna din memorie: salvăm întâi preferințele noi
-    // (punctul de lucru), ca să nu fie suprascrise de reîncărcare.
-    try {
-      saveMonthData(localStorage, year, month, { schedule, prefs: result.prefs, versions });
-    } catch {
-      setStatus("Eroare la salvarea locală");
-    }
     setStaff(result.staff);
     setPrefs(result.prefs);
     const member = staff.find((m) => m.id === id);
@@ -632,9 +878,28 @@ export function ShiftManagerClient() {
     );
   };
 
+  const handleReorderStaff = (id: string, direction: -1 | 1) => {
+    const list = visibleStaff;
+    const idx = list.findIndex((m) => m.id === id);
+    const targetIdx = idx + direction;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
+    const neighbor = list[targetIdx];
+    const cat = staffCategoryMap.get(neighbor.categoryId);
+    const loc = cat ? staffLocation(cat, prefs[neighbor.id]) : undefined;
+    const result = moveStaff(staff, prefs, id, {
+      staffId: neighbor.id,
+      after: direction === 1,
+      categoryId: neighbor.categoryId,
+      locationId: loc?.id,
+    });
+    if (!result) return;
+    setStaff(result.staff);
+    setPrefs(result.prefs);
+    setStatus("Ordinea echipei a fost actualizată");
+  };
+
   const handleChangeStaffCategory = (id: string, categoryId: string) => {
     setStaff((s) => s.map((m) => (m.id === id ? { ...m, categoryId } : m)));
-    // Punctul de lucru aparține categoriei: la schimbarea categoriei se alege din nou.
     setPrefs((p) => {
       const current = p[id];
       if (!current?.locationId) return p;
@@ -664,6 +929,11 @@ export function ShiftManagerClient() {
           delete next[member.id];
           return next;
         });
+        setPinnedCells((prev) => {
+          const next = new Set<string>();
+          for (const k of prev) if (!k.startsWith(prefix)) next.add(k);
+          return next;
+        });
       },
     });
   };
@@ -674,45 +944,16 @@ export function ShiftManagerClient() {
   };
 
   const handleExportCsv = () => {
-    const rows = [
-      [
-        "Categorie",
-        "Punct de lucru",
-        "Nume",
-        ...dates.map((d) => String(d.getDate())),
-        "Ore totale",
-        "Normă",
-        "Nopți",
-        "Concedii",
-        "Ore sărbătoare",
-        "Ore suplimentare",
-      ],
-      ...visibleCategories.flatMap((cat) =>
-        staff
-          .filter((m) => m.categoryId === cat.id)
-          .map((member) => {
-            const s = combinedStats[member.id];
-            return [
-              cat.name,
-              staffLocation(cat, prefs[member.id])?.name ?? "",
-              member.name,
-              ...dates.map((_, i) => schedule[shiftKey(member.id, i)] || ""),
-              String(s?.total ?? 0),
-              String(s?.targetHours ?? 0),
-              String(s?.n ?? 0),
-              String(s?.c ?? 0),
-              String(s?.premium ?? 0),
-              String(s?.overtime ?? 0),
-            ];
-          }),
-      ),
-    ];
+    const csv = buildScheduleCsv({
+      dates,
+      categories: visibleCategories,
+      staff,
+      prefs,
+      schedule,
+      stats: combinedStats,
+    });
     const suffix = activeCategory ? `-${activeCategory.name}` : "-Toate";
-    downloadFile(
-      `Program-${MONTHS[month]}-${year}${suffix}.csv`,
-      `\uFEFF${rows.map((r) => r.map((x) => `"${String(x).replaceAll('"', '""')}"`).join(";")).join("\n")}`,
-      "text/csv;charset=utf-8",
-    );
+    downloadFile(`Program-${MONTHS[month]}-${year}${suffix}.csv`, csv, "text/csv;charset=utf-8");
     setStatus("Export Excel (CSV) descărcat");
   };
 
@@ -732,6 +973,29 @@ export function ShiftManagerClient() {
     setStatus(`Calendar .ics descărcat pentru ${member.name} (${eventCount} evenimente)`);
   };
 
+  const handleCopyWhatsApp = async (member: StaffMember, locationName?: string) => {
+    const summary = buildWhatsAppSummary({
+      staffName: member.name,
+      year,
+      month,
+      schedule,
+      staffId: member.id,
+      stats: combinedStats[member.id],
+      locationName,
+    });
+    try {
+      await navigator.clipboard.writeText(summary);
+      setStatus(`Programul lui ${member.name} copiat pentru WhatsApp`);
+    } catch {
+      setDialog({
+        title: `Program ${member.name} (WhatsApp)`,
+        message: summary,
+        infoOnly: true,
+        confirmLabel: "Închide",
+      });
+    }
+  };
+
   const handleImportBackup = (e: ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
@@ -739,30 +1003,41 @@ export function ShiftManagerClient() {
     reader.onload = () => {
       try {
         const result = parseBackupJson(String(reader.result));
-        saveCategoriesAndStaff(localStorage, result.categories, result.staff);
-        for (const [mKey, data] of Object.entries(result.importedMonths)) {
-          const [yStr, mStr] = mKey.split("-");
-          saveMonthData(localStorage, Number(yStr), Number(mStr), data);
-        }
-        setCategories(result.categories);
-        setStaff(result.staff);
-        setActivePage("all");
-        const targetId = monthKey(result.targetYear, result.targetMonth);
-        const importedActive = result.importedMonths[targetId];
-        if (result.targetYear === year && result.targetMonth === month && importedActive) {
-          commit(
-            importedActive.schedule,
-            `Backup importat (${result.monthCount} ${result.monthCount === 1 ? "lună" : "luni"})`,
-          );
-          setPrefs(importedActive.prefs);
-          setVersions(importedActive.versions);
-        } else {
-          setYear(result.targetYear);
-          setMonth(result.targetMonth);
-          setStatus(
-            `Backup importat (${result.monthCount} ${result.monthCount === 1 ? "lună" : "luni"})`,
-          );
-        }
+        setDialog({
+          title: "Confirmă importul backup-ului JSON",
+          message: `Fișierul conține ${result.categories.length} categorii, ${result.staff.length} persoane și ${result.monthCount} ${
+            result.monthCount === 1 ? "lună" : "luni"
+          }.\nDatele din lunile incluse în fișier vor înlocui programul actual din browser.`,
+          confirmLabel: "Importă acum",
+          onConfirm: () => {
+            saveCategoriesAndStaff(localStorage, result.categories, result.staff);
+            for (const [mKey, data] of Object.entries(result.importedMonths)) {
+              const [yStr, mStr] = mKey.split("-");
+              saveMonthData(localStorage, Number(yStr), Number(mStr), data);
+            }
+            staffRef.current = result.staff;
+            setCategories(result.categories);
+            setStaff(result.staff);
+            setActivePage("all");
+            const targetId = monthKey(result.targetYear, result.targetMonth);
+            const importedActive = result.importedMonths[targetId];
+            if (result.targetYear === year && result.targetMonth === month && importedActive) {
+              commit(
+                importedActive.schedule,
+                `Backup importat (${result.monthCount} ${result.monthCount === 1 ? "lună" : "luni"})`,
+              );
+              setPrefs(importedActive.prefs);
+              setVersions(importedActive.versions);
+              setPinnedCells(new Set(importedActive.pinned ?? []));
+            } else {
+              setYear(result.targetYear);
+              setMonth(result.targetMonth);
+              setStatus(
+                `Backup importat (${result.monthCount} ${result.monthCount === 1 ? "lună" : "luni"})`,
+              );
+            }
+          },
+        });
       } catch {
         setDialog({
           title: "Import eșuat",
@@ -787,6 +1062,7 @@ export function ShiftManagerClient() {
       onConfirm: () => {
         if (!activeCategory) {
           commit({}, "Turele lunii au fost șterse");
+          setPinnedCells(new Set());
           return;
         }
         const catIds = new Set(
@@ -798,22 +1074,114 @@ export function ShiftManagerClient() {
           if (sep > 0 && !catIds.has(k.slice(0, sep))) next[k] = v;
         }
         commit(next, `Turele pentru ${activeCategory.name} au fost șterse`);
+        setPinnedCells((prev) => {
+          const keep = new Set<string>();
+          for (const k of prev) {
+            const sep = k.lastIndexOf(":");
+            if (sep > 0 && !catIds.has(k.slice(0, sep))) keep.add(k);
+          }
+          return keep;
+        });
       },
     });
   };
 
-  const getPref = (id: string): Preference => prefs[id] ?? EMPTY_PREFERENCE;
+  const jumpToWarning = (entry: WarningEntry) => {
+    const target = entry.cellKey ?? (entry.staffId ? `row-${entry.staffId}` : null);
+    if (!target) return;
+    if (staffSearch) setStaffSearch("");
+    setFlashTarget(target);
+    setTimeout(() => {
+      const selector = entry.cellKey
+        ? `button[data-cell="${CSS.escape(entry.cellKey)}"]`
+        : `tr[data-staff-row="${CSS.escape(entry.staffId ?? "")}"]`;
+      const el = document.querySelector<HTMLElement>(selector);
+      el?.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+      if (el instanceof HTMLButtonElement) el.focus();
+    }, 30);
+    setTimeout(() => setFlashTarget((curr) => (curr === target ? null : curr)), 2700);
+  };
+
+  // Datele pentru modalul de înlocuire ("Cine poate înlocui?")
+  const replacementModalData = useMemo(() => {
+    if (!replacementCtx) return null;
+    const group = groups.find((g) => g.key === replacementCtx.groupKey);
+    if (!group) return null;
+    const candidates = findReplacements({
+      year,
+      month,
+      dayIndex: replacementCtx.dayIndex,
+      targetStaffId: replacementCtx.member.id,
+      shift: replacementCtx.shift,
+      schedule,
+      staff: group.staff,
+      prefs,
+      rules: group.rules,
+      previous: adjacent.previous,
+      following: adjacent.following,
+    });
+    return { group, candidates };
+  }, [replacementCtx, groups, year, month, schedule, prefs, adjacent]);
+
+  const handleApplyReplacement = (replacementId: string, markOriginal: "C" | "L" | "clear" = "clear") => {
+    if (!replacementCtx) return;
+    const { member, dayIndex, shift } = replacementCtx;
+    const fromKey = shiftKey(member.id, dayIndex);
+    const toKey = shiftKey(replacementId, dayIndex);
+    const next = { ...schedule };
+    if (markOriginal === "clear") delete next[fromKey];
+    else next[fromKey] = markOriginal;
+    next[toKey] = shift;
+    const replName = staff.find((m) => m.id === replacementId)?.name ?? "coleg";
+    commit(next, `${replName} a preluat tura ${shift} de la ${member.name} (ziua ${dayIndex + 1})`);
+    setReplacementCtx(null);
+  };
+
   const activeTheme = activeCategory ? CATEGORY_THEMES[activeCategory.color] : null;
+  const activeHasLocations = Boolean(activeCategory?.locations?.length);
   const normHoursForActive = activeCategory
     ? Math.round((workingDays * 8) / activeCategory.rules.shiftHours) *
       activeCategory.rules.shiftHours
     : workingDays * 8;
+  const backupInfo = formatBackupFreshness(lastBackupAt);
+
+  // Card 2 (Noapte): informație exactă pentru 8h vs 12h vs fără nopți
+  const nightCardTitle = activeHasLocations
+    ? "Reguli separate pe punct"
+    : activeCategory && !activeCategory.rules.hasNights
+      ? "Fără ture de noapte"
+      : activeCategory?.rules.shiftHours === 8
+        ? "22:00 — 07:00 (T3 · 8h)"
+        : "19:00 — 07:00 (N · 12h)";
+  const nightCardSubtitle = activeHasLocations
+    ? "Acoperire și format pentru fiecare punct de lucru"
+    : activeCategory && !activeCategory.rules.hasNights
+      ? "Categoria lucrează exclusiv pe ture de zi"
+      : activeCategory?.rules.shiftHours === 8
+        ? rotationMode(activeCategory.rules) === "weekly"
+          ? "Săptămâni alternate (T1 → T2 → T3)"
+          : "După T3: ziua următoare liberă"
+        : activeCategory?.rules.allowShortNightRest
+          ? "2 zile libere (excepție izolată 1 zi activă)"
+          : "După noapte: 2 zile libere obligatoriu";
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="flex min-h-screen flex-col">
+      {/* Print-Only Hospital Header */}
+      <div className="print-only mb-3 border-b border-slate-400 pb-2">
+        <div className="flex items-baseline justify-between">
+          <h1 className="text-base font-extrabold text-slate-900">
+            GRAFIC DE LUCRU — {MONTHS[month].toUpperCase()} {year}
+          </h1>
+          <span className="text-xs font-semibold text-slate-700">
+            {activeCategory ? activeCategory.name : "Toate categoriile"} · {workingDays} zile lucrătoare
+          </span>
+        </div>
+      </div>
+
       {/* Top Navbar */}
       <header className="no-print sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between px-4 sm:px-8">
+        <div className="mx-auto flex h-16 max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-8">
           <div className="flex items-center gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -827,18 +1195,22 @@ export function ShiftManagerClient() {
               <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
                 Shift<span className="text-blue-600">Pulse</span>{" "}
                 <span className="ml-1 rounded-md bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-700">
-                  Web · Multi-Categorii
+                  v2 Preview
                 </span>
               </h1>
-              <p className="text-xs text-slate-500">
-                Planificare pe specialități cu reguli separate · date private salvate în browserul tău
+              <p className="hidden text-xs text-slate-500 sm:block">
+                Planificare pe specialități · date private salvate local în browser
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-medium text-slate-600">
-            <span className="h-2 w-2 rounded-full bg-emerald-500" />
-            <span>{status}</span>
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex max-w-[55vw] items-center gap-2 truncate rounded-full border border-slate-200 bg-slate-50 px-3.5 py-1.5 text-xs font-medium text-slate-600"
+          >
+            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+            <span className="truncate">{status}</span>
           </div>
         </div>
 
@@ -897,6 +1269,7 @@ export function ShiftManagerClient() {
                   </button>
                   <button
                     type="button"
+                    aria-label={`Editează categoria ${cat.name}`}
                     title={`Editează categoria ${cat.name}`}
                     onClick={() => setCategoryModal({ open: true, editing: cat })}
                     className={`rounded-r-xl border border-l-0 px-2 py-1.5 text-xs font-bold transition ${
@@ -924,12 +1297,12 @@ export function ShiftManagerClient() {
 
       <main className="mx-auto w-full max-w-[1600px] flex-1 px-4 py-5 sm:px-8">
         {/* Month Nav & Primary Actions */}
-        <section className="mb-4 flex flex-wrap items-center justify-between gap-4">
+        <section className="no-print mb-4 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={() => changeMonth(-1)}
-              className="no-print grid h-9 w-9 place-items-center rounded-lg border border-slate-200 bg-white text-xl font-semibold text-slate-700 hover:bg-slate-50"
+              className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 bg-white text-xl font-semibold text-slate-700 hover:bg-slate-50"
               aria-label="Luna anterioară"
             >
               ‹
@@ -941,25 +1314,28 @@ export function ShiftManagerClient() {
               <p className="text-xs text-slate-500">
                 {workingDays} zile lucrătoare ·{" "}
                 {activeCategory
-                  ? `${activeCategory.name} · normă ${normHoursForActive}h (${activeCategory.rules.shiftHours}h/tură)`
+                  ? activeHasLocations
+                    ? `${activeCategory.name} · ${activeCategory.locations!.length} puncte de lucru`
+                    : `${activeCategory.name} · normă ${normHoursForActive}h (${activeCategory.rules.shiftHours}h/tură)`
                   : `${categories.length} categorii · grafic comun`}
               </p>
             </div>
             <button
               type="button"
               onClick={() => changeMonth(1)}
-              className="no-print grid h-9 w-9 place-items-center rounded-lg border border-slate-200 bg-white text-xl font-semibold text-slate-700 hover:bg-slate-50"
+              className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 bg-white text-xl font-semibold text-slate-700 hover:bg-slate-50"
               aria-label="Luna următoare"
             >
               ›
             </button>
           </div>
 
-          <div className="no-print flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={undo}
               disabled={!past.length}
+              aria-label="Anulează ultima modificare"
               title="Anulează (⌘/Ctrl+Z)"
               className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-35"
             >
@@ -969,6 +1345,7 @@ export function ShiftManagerClient() {
               type="button"
               onClick={redo}
               disabled={!future.length}
+              aria-label="Refă modificarea anulată"
               title="Refă (⌘/Ctrl+Shift+Z)"
               className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-35"
             >
@@ -1003,6 +1380,14 @@ export function ShiftManagerClient() {
             >
               ✦ {activeCategory ? `Generează (${activeCategory.name})` : "Generează tot"}
             </button>
+            <button
+              type="button"
+              onClick={handleGenerateVariant}
+              title="Generează o altă variantă validă (păstrează C, L, R și turele blocate 🔒)"
+              className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+            >
+              ↻ Altă variantă
+            </button>
           </div>
         </section>
 
@@ -1035,12 +1420,39 @@ export function ShiftManagerClient() {
             onClick={() => window.print()}
             className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
           >
-            ↓ PDF / Tipărire
+            ↓ PDF / Tipărire (Landscape)
           </button>
+
+          <span
+            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+              backupInfo.warn
+                ? "border border-amber-200 bg-amber-50 text-amber-800"
+                : "border border-emerald-200 bg-emerald-50 text-emerald-700"
+            }`}
+            title="Datele sunt salvate local în browser. Exportă periodic un backup JSON."
+          >
+            {backupInfo.warn ? "⚠ " : "✓ "}
+            {backupInfo.label}
+          </span>
+
+          {pinnedCells.size > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setPinnedCells(new Set());
+                setStatus("Toate turele blocate au fost eliberate");
+              }}
+              className="rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:bg-blue-100"
+              title="Deblochează toate celulele blocate din această lună"
+            >
+              🔒 {pinnedCells.size} blocate · Deblochează
+            </button>
+          )}
 
           {versions.length > 0 && (
             <select
               defaultValue=""
+              aria-label="Restaurează o versiune salvată"
               onChange={(e) => {
                 const v = versions.find((x) => x.id === Number(e.target.value));
                 if (v) commit(v.schedule, "Versiune restaurată");
@@ -1060,471 +1472,60 @@ export function ShiftManagerClient() {
 
         {/* Expandable Management Panels */}
         {panel === "staff" && (
-          <section className="no-print mb-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-4 flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Personal și preferințe — {activeCategory ? activeCategory.name : "Toate categoriile"} ({MONTHS[month]} {year})
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Preferințele sunt salvate separat pe fiecare lună · Poți muta persoane între categorii
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPanel(null)}
-                className="grid h-7 w-7 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200"
-              >
-                ×
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              {visibleStaff.map((member) => {
-                const pref = getPref(member.id);
-                return (
-                  <div
-                    key={member.id}
-                    className="grid grid-cols-1 items-center gap-2 rounded-xl border border-slate-200 p-2.5 md:grid-cols-[1.1fr_1fr_0.9fr_0.9fr_1.05fr_auto]"
-                  >
-                    <input
-                      value={member.name}
-                      onChange={(e) => handleRenameStaff(member.id, e.target.value)}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-900"
-                    />
-                    <div className="flex flex-col gap-1">
-                      <select
-                        value={member.categoryId}
-                        onChange={(e) => handleChangeStaffCategory(member.id, e.target.value)}
-                        className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
-                      >
-                        {categories.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                      {(() => {
-                        const memberCat = staffCategoryMap.get(member.categoryId);
-                        if (!memberCat?.locations || memberCat.locations.length === 0) return null;
-                        return (
-                          <select
-                            value={staffLocation(memberCat, pref)?.id}
-                            title="Punctul de lucru în această lună"
-                            onChange={(e) =>
-                              handleUpdatePref(member.id, { ...pref, locationId: e.target.value })
-                            }
-                            className="rounded-lg border border-blue-200 bg-blue-50/60 px-2.5 py-1.5 text-xs font-semibold text-blue-900"
-                          >
-                            {memberCat.locations.map((l) => (
-                              <option key={l.id} value={l.id}>
-                                {l.name}
-                              </option>
-                            ))}
-                          </select>
-                        );
-                      })()}
-                    </div>
-                    <input
-                      key={`u-${member.id}-${year}-${month}-${pref.unavailable.join(",")}`}
-                      placeholder="Indisponibil: ex. 3, 12"
-                      defaultValue={pref.unavailable.join(", ")}
-                      onBlur={(e) =>
-                        handleUpdatePref(member.id, {
-                          ...pref,
-                          unavailable: parseDays(e.target.value, dates.length),
-                        })
-                      }
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800"
-                    />
-                    <input
-                      key={`p-${member.id}-${year}-${month}-${pref.preferred.join(",")}`}
-                      placeholder="Preferat: ex. 5, 18"
-                      defaultValue={pref.preferred.join(", ")}
-                      onBlur={(e) =>
-                        handleUpdatePref(member.id, {
-                          ...pref,
-                          preferred: parseDays(e.target.value, dates.length),
-                        })
-                      }
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800"
-                    />
-                    <select
-                      value={pref.preferredShift}
-                      onChange={(e) =>
-                        handleUpdatePref(member.id, {
-                          ...pref,
-                          preferredShift: e.target.value as Preference["preferredShift"],
-                        })
-                      }
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800"
-                    >
-                      <option value="any">Ca în categorie</option>
-                      <option value="Z">Z Z liber liber (12h, fără nopți)</option>
-                      <option value="T1">Doar T1 (8h 07–15, luni–vineri)</option>
-                      <option value="T2">Doar T2 (8h 14–22, luni–vineri)</option>
-                      <option value="T1T2">T1 + T2 (rotație săptămânală)</option>
-                      <option value="8h">T1 + T2 + T3 (rotație săptămânală, noapte)</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveStaff(member)}
-                      className="rounded-lg bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
-                    >
-                      Șterge
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-200 pt-4">
-              <input
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && handleAddStaff()}
-                placeholder="Nume persoană nouă"
-                className="w-60 rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-900"
-              />
-              {!activeCategory && (
-                <select
-                  value={newMemberCatId}
-                  onChange={(e) => setNewMemberCatId(e.target.value)}
-                  className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-800"
-                >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <button
-                type="button"
-                onClick={handleAddStaff}
-                className="rounded-lg bg-blue-50 px-4 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100"
-              >
-                + Adaugă
-              </button>
-            </div>
-          </section>
+          <StaffPanel
+            year={year}
+            month={month}
+            daysInMonth={dates.length}
+            activeCategory={activeCategory}
+            categories={categories}
+            visibleStaff={visibleStaff}
+            staffCategoryMap={staffCategoryMap}
+            prefs={prefs}
+            newName={newName}
+            newMemberCatId={newMemberCatId}
+            onNewNameChange={setNewName}
+            onNewMemberCatIdChange={setNewMemberCatId}
+            onAddStaff={handleAddStaff}
+            onRenameStaff={handleRenameStaff}
+            onChangeStaffCategory={handleChangeStaffCategory}
+            onReorderStaff={handleReorderStaff}
+            onUpdatePref={handleUpdatePref}
+            onRemoveStaff={handleRemoveStaff}
+            onClose={() => setPanel(null)}
+          />
         )}
 
         {panel === "rules" && rulesTarget && (
-          <section className="no-print mb-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">
-                  Reguli de lucru — {rulesTarget.label}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Fiecare categorie are propriul tip de program, ore pe tură și limite de acoperire
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {rulesTargets.length > 1 && (
-                  <select
-                    value={rulesTarget.key}
-                    onChange={(e) => setRulesEditCatId(e.target.value)}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800"
-                  >
-                    {rulesTargets.map((t) => (
-                      <option key={t.key} value={t.key}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setPanel(null)}
-                  className="grid h-7 w-7 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200"
-                >
-                  ×
-                </button>
-              </div>
-            </div>
-
-            {/* Schedule Mode Toggles */}
-            <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
-                <span className="font-semibold text-slate-700">Tip program (ore / tură)</span>
-                <select
-                  value={rulesTarget.rules.shiftHours}
-                  onChange={(e) => {
-                    const to8h = Number(e.target.value) === 8;
-                    const r = rulesTarget.rules;
-                    handleUpdateTargetRules(
-                      rulesTarget,
-                      to8h
-                        ? {
-                            ...r,
-                            shiftHours: 8,
-                            allowConsecutiveDays: true,
-                            weekdayAfternoonMin: Math.max(1, r.weekdayAfternoonMin),
-                            weekdayAfternoonMax: Math.max(2, r.weekdayAfternoonMax),
-                            weekendAfternoonMin: Math.max(1, r.weekendAfternoonMin),
-                            weekendAfternoonMax: Math.max(1, r.weekendAfternoonMax),
-                          }
-                        : {
-                            ...r,
-                            shiftHours: 12,
-                            allowConsecutiveDays: false,
-                            weekdayAfternoonMin: 0,
-                            weekdayAfternoonMax: 0,
-                            weekendAfternoonMin: 0,
-                            weekendAfternoonMax: 0,
-                          },
-                    );
-                  }}
-                  className="rounded-md border border-slate-200 bg-white px-2 py-1 font-bold text-slate-900"
-                >
-                  <option value={12}>12 ore (Z / N)</option>
-                  <option value={8}>8 ore (T1 / T2 / N)</option>
-                </select>
-              </div>
-
-              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
-                <span className="font-semibold text-slate-700">Include ture de noapte (N)</span>
-                <input
-                  type="checkbox"
-                  checked={rulesTarget.rules.hasNights}
-                  onChange={(e) =>
-                    handleUpdateTargetRules(rulesTarget, {
-                      ...rulesTarget.rules,
-                      hasNights: e.target.checked,
-                      nightMin: e.target.checked ? Math.max(1, rulesTarget.rules.nightMin) : 0,
-                      nightMax: e.target.checked ? Math.max(1, rulesTarget.rules.nightMax) : 0,
-                      monthlyNights: e.target.checked
-                        ? Math.max(4, rulesTarget.rules.monthlyNights)
-                        : 0,
-                      weeklyNights: e.target.checked
-                        ? Math.max(2, rulesTarget.rules.weeklyNights)
-                        : 0,
-                    })
-                  }
-                  className="h-4 w-4 accent-blue-600"
-                />
-              </label>
-
-              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
-                <span className="font-semibold text-slate-700">Permite zile consecutive (Z→Z)</span>
-                <input
-                  type="checkbox"
-                  checked={rulesTarget.rules.allowConsecutiveDays}
-                  onChange={(e) =>
-                    handleUpdateTargetRules(rulesTarget, {
-                      ...rulesTarget.rules,
-                      allowConsecutiveDays: e.target.checked,
-                    })
-                  }
-                  className="h-4 w-4 accent-blue-600"
-                />
-              </label>
-
-              {supportsStrictRotation(rulesTarget.rules) !== null && !isT1OnlyFormat(rulesTarget.rules) && (
-                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
-                  <span className="font-semibold text-slate-700">
-                    {rulesTarget.rules.shiftHours === 12
-                      ? "Rotație strictă: Z, Z, liber, liber"
-                      : "Rotație strictă: săptămâni alternate T1 / T2 / T3, weekend pe Z suplimentar"}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(rulesTarget.rules.strictRotation)}
-                    onChange={(e) =>
-                      handleUpdateTargetRules(rulesTarget, {
-                        ...rulesTarget.rules,
-                        strictRotation: e.target.checked,
-                      })
-                    }
-                    className="h-4 w-4 shrink-0 accent-blue-600"
-                  />
-                </label>
-              )}
-
-              {rulesTarget.rules.shiftHours === 8 && (
-                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
-                  <span className="font-semibold text-slate-700">
-                    Sărbători legale pe Z (12h) în rotație, ore suplimentare recuperate cu liber (R)
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(rulesTarget.rules.holidayZOvertime)}
-                    onChange={(e) =>
-                      handleUpdateTargetRules(rulesTarget, {
-                        ...rulesTarget.rules,
-                        holidayZOvertime: e.target.checked,
-                      })
-                    }
-                    className="h-4 w-4 shrink-0 accent-blue-600"
-                  />
-                </label>
-              )}
-
-              {rulesTarget.rules.shiftHours === 12 && !rulesTarget.rules.allowConsecutiveDays && (
-                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
-                  <span className="font-semibold text-slate-700">
-                    Excepție repaus după tura de zi (Z Z, izolat, max 1/lună/persoană, doar pentru
-                    normă)
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(rulesTarget.rules.allowShortDayRest)}
-                    onChange={(e) =>
-                      handleUpdateTargetRules(rulesTarget, {
-                        ...rulesTarget.rules,
-                        allowShortDayRest: e.target.checked,
-                      })
-                    }
-                    className="h-4 w-4 shrink-0 accent-blue-600"
-                  />
-                </label>
-              )}
-
-              {rulesTarget.rules.shiftHours === 12 && rulesTarget.rules.hasNights && (
-                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
-                  <span className="font-semibold text-slate-700">
-                    Excepție repaus după noapte (izolat, max 1/lună/persoană, doar pentru normă)
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(rulesTarget.rules.allowShortNightRest)}
-                    onChange={(e) =>
-                      handleUpdateTargetRules(rulesTarget, {
-                        ...rulesTarget.rules,
-                        allowShortNightRest: e.target.checked,
-                      })
-                    }
-                    className="h-4 w-4 shrink-0 accent-blue-600"
-                  />
-                </label>
-              )}
-            </div>
-
-            {/* Numeric Rules Grid */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {NUMERIC_RULE_FIELDS.filter(
-                ([, , group]) =>
-                  group !== "afternoon" || rulesTarget.rules.shiftHours === 8,
-              ).map(([label, key, group]) => {
-                const disabled = group === "night" && !rulesTarget.rules.hasNights;
-                return (
-                  <label
-                    key={key}
-                    className={`flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-medium text-slate-600 ${
-                      disabled ? "opacity-45" : ""
-                    }`}
-                  >
-                    <span>{label}</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={15}
-                      disabled={disabled}
-                      value={Number(rulesTarget.rules[key])}
-                      onChange={(e) => {
-                        const v = Number.parseInt(e.target.value, 10);
-                        const clamped = Number.isNaN(v) ? 0 : Math.max(0, Math.min(15, v));
-                        handleUpdateTargetRules(rulesTarget, {
-                          ...rulesTarget.rules,
-                          [key]: clamped,
-                        });
-                      }}
-                      className="w-14 rounded-md border border-slate-200 px-2 py-1 text-center font-bold text-slate-900"
-                    />
-                  </label>
-                );
-              })}
-            </div>
-          </section>
+          <RulesPanel
+            targets={rulesTargets}
+            selectedTarget={rulesTarget}
+            onSelectTargetKey={setRulesEditCatId}
+            onUpdateRules={handleUpdateTargetRules}
+            onClose={() => setPanel(null)}
+          />
         )}
 
         {panel === "stats" && (
-          <section className="no-print mb-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-4 flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Statistici lunare</h3>
-                <p className="text-xs text-slate-500">
-                  Ore lucrate, normă ajustată la concedii și ore de sărbătoare per categorie
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPanel(null)}
-                className="grid h-7 w-7 place-items-center rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200"
-              >
-                ×
-              </button>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {visibleStaff.map((m) => {
-                const s = combinedStats[m.id];
-                const cat = staffCategoryMap.get(m.categoryId);
-                const mRules = cat ? rulesForStaff(cat, prefs[m.id]) : undefined;
-                const mHours = mRules ? effectivePersonShiftHours(mRules, prefs[m.id]) : 12;
-                const mLocation = cat ? staffLocation(cat, prefs[m.id]) : undefined;
-                const t = cat ? CATEGORY_THEMES[cat.color] : CATEGORY_THEMES.blue;
-                if (!s) return null;
-                return (
-                  <div key={m.id} className="rounded-xl border border-slate-200 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-xs font-bold text-slate-900">{m.name}</span>
-                      <span
-                        className={`text-xs font-bold ${s.diff === 0 ? "text-emerald-600" : "text-rose-600"}`}
-                      >
-                        {s.diff > 0 ? "+" : ""}
-                        {s.diff}h
-                      </span>
-                    </div>
-                    {cat && (
-                      <span className={`mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${t.badge}`}>
-                        {cat.name}
-                        {mLocation ? ` · ${mLocation.name}` : ""}
-                      </span>
-                    )}
-                    <div className="mt-1 text-base font-extrabold text-slate-800">
-                      {s.total}h <span className="text-xs font-normal text-slate-400">/ {s.targetHours}h</span>
-                    </div>
-                    <div className="mt-1 text-[11px] text-slate-500">
-                      {mHours === 8
-                        ? `${s.t1} dim. (T1) · ${s.t2} d.m. (T2)${s.t3 > 0 ? ` · ${s.t3} T3` : ""}${
-                            s.z > 0 ? ` · ${s.z} Z (12h)` : ""
-                          }`
-                        : `${s.z} zile (12h)`}{" "}
-                      · {s.targetNights > 0 || s.n > 0 ? `${s.n}/${s.targetNights} nopți · ` : ""}
-                      {s.c} concedii{s.l > 0 ? ` · ${s.l} libere` : ""} · ★ {s.premium}h
-                    </div>
-                    {mHours === 8 &&
-                      (s.overtime > 0 || s.recovered > 0 || mRules?.holidayZOvertime) && (
-                        <div className="mt-1 text-[11px] font-semibold text-teal-700">
-                          {(() => {
-                            const balance =
-                              (overtimeHistory.earned[m.id] ?? 0) -
-                              (overtimeHistory.recovered[m.id] ?? 0) +
-                              s.overtime -
-                              s.recovered;
-                            return `Ore suplimentare: +${s.overtime}h · recuperate ${s.recovered}h (${s.r} R) · sold de recuperat ${balance}h`;
-                          })()}
-                        </div>
-                      )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
+          <StatsPanel
+            visibleStaff={visibleStaff}
+            staffCategoryMap={staffCategoryMap}
+            prefs={prefs}
+            combinedStats={combinedStats}
+            overtimeHistory={overtimeHistory}
+            onClose={() => setPanel(null)}
+          />
         )}
 
         {/* Summary Cards */}
-        <section className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <section className="no-print mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
             <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-blue-50 text-base text-blue-600">
               ☀
             </span>
             <div>
               <div className="text-xs font-bold text-slate-900">
-                {activeCategory?.locations?.length
-                  ? `${activeCategory.locations.length} puncte de lucru`
+                {activeHasLocations
+                  ? `${activeCategory!.locations!.length} puncte de lucru`
                   : activeCategory
                     ? activeCategory.rules.shiftHours === 8
                       ? "07:00 — 15:00 (8h)"
@@ -1532,8 +1533,8 @@ export function ShiftManagerClient() {
                     : "Reguli distincte pe categorii"}
               </div>
               <div className="text-[11px] text-slate-500">
-                {activeCategory?.locations?.length
-                  ? activeCategory.locations.map((l) => l.name).join(" · ")
+                {activeHasLocations
+                  ? activeCategory!.locations!.map((l) => l.name).join(" · ")
                   : activeCategory
                     ? activeCategory.rules.allowConsecutiveDays
                       ? "Zile consecutive permise"
@@ -1548,20 +1549,8 @@ export function ShiftManagerClient() {
               ☾
             </span>
             <div>
-              <div className="text-xs font-bold text-slate-900">
-                {activeCategory?.locations?.length
-                  ? "Reguli separate pe punct"
-                  : activeCategory && !activeCategory.rules.hasNights
-                    ? "Fără ture de noapte"
-                    : "19:00 — 07:00 (Noapte)"}
-              </div>
-              <div className="text-[11px] text-slate-500">
-                {activeCategory?.locations?.length
-                  ? "Acoperire și format pentru fiecare punct de lucru"
-                  : activeCategory && !activeCategory.rules.hasNights
-                    ? "Categoria lucrează exclusiv pe ture de zi"
-                    : "După noapte: 2 zile libere obligatoriu"}
-              </div>
+              <div className="text-xs font-bold text-slate-900">{nightCardTitle}</div>
+              <div className="text-[11px] text-slate-500">{nightCardSubtitle}</div>
             </div>
           </div>
 
@@ -1570,32 +1559,30 @@ export function ShiftManagerClient() {
               ★
             </span>
             <div>
-              <div className="text-xs font-bold text-slate-900">Calcul exact pe minute</div>
-              <div className="text-[11px] text-slate-500">Weekend + sărbători (incl. 1 Ianuarie)</div>
+              <div className="text-xs font-bold text-slate-900">Calcul exact sărbători & weekend</div>
+              <div className="text-[11px] text-slate-500">Inclusiv 31 Dec → 1 Ian & ora de vară/iarnă</div>
             </div>
           </div>
 
           <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-3.5">
             <span
               className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg text-base font-bold ${
-                combinedWarnings.length
+                warningEntries.length
                   ? "bg-rose-50 text-rose-600"
                   : "bg-emerald-50 text-emerald-600"
               }`}
             >
-              {combinedWarnings.length ? "!" : "✓"}
+              {warningEntries.length ? "!" : "✓"}
             </span>
             <div className="min-w-0">
               <div className="text-xs font-bold text-slate-900">
-                {combinedWarnings.length
-                  ? `${combinedWarnings.length} atenționări`
-                  : "Program valid"}
+                {warningEntries.length ? `${warningEntries.length} atenționări` : "Program valid"}
               </div>
               <div
                 className="truncate text-[11px] text-slate-500"
-                title={combinedWarnings.join("\n")}
+                title={warningEntries.map((w) => w.text).join("\n")}
               >
-                {combinedWarnings[0] || "Toate regulile sunt respectate"}
+                {warningEntries[0]?.text || "Toate regulile sunt respectate"}
               </div>
             </div>
           </div>
@@ -1603,22 +1590,24 @@ export function ShiftManagerClient() {
 
         {/* Unified / Per-Category Calendar Table */}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          {/* Quick-Paint Universal Shift Bar + Legend */}
+          {/* Quick-Paint Universal Shift Bar + Search */}
           <div className="no-print flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-slate-50/70 px-4 py-2 text-[11px]">
-            <span className="mr-1 font-bold text-slate-500">Selectare rapidă:</span>
+            <span className="mr-1 font-bold text-slate-500">Instrument:</span>
             {(
               [
-                ["cycle", "Ciclic", "Click ciclează Z → N → T1 → T2 → T3 → C → L → R"],
-                ["Z", "Z (12h 07–19)", "Tură Zi 12 ore (07:00–19:00)"],
-                ["N", "N (12h 19–07)", "Tură Noapte 12 ore (19:00–07:00)"],
-                ["T1", "T1 (8h 07–15)", "Tură 8 ore Dimineață (07:00–15:00)"],
-                ["T2", "T2 (8h 14–22)", "Tură 8 ore După-masă (14:00–22:00)"],
-                ["T3", "T3 (8h 22–07)", "Tură 8 ore Noapte (22:00–07:00)"],
-                ["C", "C (Concediu)", "Concediu (scade norma)"],
-                ["L", "L (Liber)", "Liber (ocolit la generare)"],
-                ["R", "R (Liber compensator)", "Liber compensator: recuperează ore suplimentare (scade norma cu 8h)"],
-                ["clear", "✕ Șterge", "Șterge tura din celulă"],
-              ] as const
+                ["cycle", "Ciclic", "Click ciclează turele · trage turele între celule"],
+                ...SHIFT_CYCLE_ORDER.map(
+                  (code) =>
+                    [
+                      code,
+                      `${code} (${SHIFTS_META[code].shortTitle})`,
+                      `${SHIFTS_META[code].tooltip} · trage cu mouse-ul peste mai multe zile`,
+                    ] as const,
+                ),
+                ["clear", "✕ Șterge", "Șterge tura din celulă (trage peste mai multe zile)"],
+                ["pin", "🔒 Blochează", "Click pe o tură o blochează/deblochează (sau Click Dreapta)"],
+                ["replace", "🔄 Înlocuire", "Click pe o tură (sau Alt+Click) pentru a găsi cine poate înlocui"],
+              ] as readonly (readonly [PaintMode, string, string])[]
             ).map(([mode, label, title]) => {
               const active = paintShift === mode;
               return (
@@ -1627,9 +1616,13 @@ export function ShiftManagerClient() {
                   type="button"
                   title={title}
                   onClick={() => setPaintShift(mode)}
-                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+                  className={`rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
                     active
-                      ? "border-slate-900 bg-slate-900 text-white shadow-sm"
+                      ? mode === "replace"
+                        ? "border-blue-600 bg-blue-600 text-white shadow-sm"
+                        : mode === "pin"
+                          ? "border-amber-600 bg-amber-600 text-white shadow-sm"
+                          : "border-slate-900 bg-slate-900 text-white shadow-sm"
                       : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
                   }`}
                 >
@@ -1637,28 +1630,45 @@ export function ShiftManagerClient() {
                 </button>
               );
             })}
+
+            <div className="ml-auto flex items-center gap-1.5">
+              <input
+                type="search"
+                value={staffSearch}
+                onChange={(e) => setStaffSearch(e.target.value)}
+                placeholder="Filtrează personal…"
+                aria-label="Filtrează personalul din tabel"
+                className="w-40 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-800 focus:border-blue-500 focus:outline-none"
+              />
+            </div>
           </div>
 
           <ShiftLegend />
 
-          <div className="print-table-wrap max-h-[calc(100vh-340px)] overflow-auto">
+          <div
+            className="print-table-wrap max-h-[calc(100vh-330px)] overflow-auto"
+            onMouseLeave={() => setHoverDay(null)}
+          >
             <table className="w-full min-w-[1180px] border-separate border-spacing-0 text-center text-[11px]">
               <thead>
                 <tr>
-                  <th className="sticky left-0 top-0 z-20 min-w-[175px] border-b border-r border-slate-200 bg-slate-50 px-3 py-2.5 text-left font-bold text-slate-700">
+                  <th className="sticky left-0 top-0 z-20 min-w-[195px] border-b border-r border-slate-200 bg-slate-50 px-3 py-2.5 text-left font-bold text-slate-700">
                     Personal
                   </th>
                   {dates.map((d, i) => {
                     const holiday = holidays[iso(year, month, i + 1)];
                     const special = isSpecialMoment(d, holidays);
+                    const isHoveredCol = hoverDay === i;
                     return (
                       <th
                         key={i}
                         title={holiday || ""}
-                        className={`sticky top-0 z-10 border-b border-r border-slate-200 px-1 py-2 ${
-                          special
-                            ? "border-t-2 border-t-amber-400 bg-amber-50/90 text-amber-900"
-                            : "bg-slate-50 text-slate-600"
+                        className={`sticky top-0 z-10 border-b border-r border-slate-200 px-1 py-2 transition-colors ${
+                          isHoveredCol
+                            ? "border-t-2 border-t-blue-500 bg-blue-100/80 text-blue-900"
+                            : special
+                              ? "border-t-2 border-t-amber-400 bg-amber-50/90 text-amber-900"
+                              : "bg-slate-50 text-slate-600"
                         }`}
                       >
                         <div className="font-bold leading-tight">
@@ -1690,7 +1700,7 @@ export function ShiftManagerClient() {
 
                   return (
                     <Fragment key={cat.id}>
-                      {/* Category Group Banner Row (țintă de mutare: sfârșitul categoriei) */}
+                      {/* Category Group Banner Row */}
                       <tr
                         onDragOver={(e) => {
                           if (dragStaffId) e.preventDefault();
@@ -1733,336 +1743,414 @@ export function ShiftManagerClient() {
                       </tr>
 
                       {catGroups.map((group) => {
-                        const catStaff = group.staff;
+                        const filteredGroupStaff = searchNorm
+                          ? group.staff.filter((m) => m.name.toLowerCase().includes(searchNorm))
+                          : group.staff;
                         const catVal = validationsByGroup[group.key];
                         return (
                           <Fragment key={group.key}>
-                      {group.location && (
-                        <tr
-                          onDragOver={(e) => {
-                            if (!dragStaffId) return;
-                            e.preventDefault();
-                            setDropHint((h) => (h?.groupKey === group.key && !h.staffId ? h : { groupKey: group.key }));
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            handleMoveStaff({ categoryId: cat.id, locationId: group.location?.id });
-                          }}
-                        >
-                          <td
-                            colSpan={dates.length + 4}
-                            className={`border-b border-slate-200 px-3 py-1.5 text-left ${
-                              dropHint?.groupKey === group.key && !dropHint.staffId
-                                ? "bg-blue-100"
-                                : dragStaffId
-                                  ? "bg-blue-50/70"
-                                  : "bg-white"
-                            }`}
-                          >
-                            <span className={`text-[11px] font-extrabold ${catTheme.groupText}`}>
-                              ▸ {group.location.name}
-                            </span>{" "}
-                            <span className="text-[11px] font-medium text-slate-500">
-                              ({group.staff.length} pers. · {group.rules.shiftHours}h/tură ·{" "}
-                              {group.rules.hasNights
-                                ? `zi ${group.rules.weekdayDayMin}–${group.rules.weekdayDayMax}, noapte ${group.rules.nightMin}–${group.rules.nightMax}`
-                                : `doar zi ${group.rules.weekdayDayMin}–${group.rules.weekdayDayMax}`}
-                              )
-                            </span>
-                          </td>
-                        </tr>
-                      )}
-
-                      {catStaff.length === 0 && (
-                        <tr
-                          onDragOver={(e) => {
-                            if (!dragStaffId) return;
-                            e.preventDefault();
-                            setDropHint((h) => (h?.groupKey === group.key && !h.staffId ? h : { groupKey: group.key }));
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault();
-                            handleMoveStaff({ categoryId: cat.id, locationId: group.location?.id });
-                          }}
-                        >
-                          <td
-                            colSpan={dates.length + 4}
-                            className={`border-b border-slate-100 py-4 text-xs text-slate-400 ${
-                              dropHint?.groupKey === group.key && !dropHint.staffId ? "bg-blue-100" : ""
-                            }`}
-                          >
-                            Nicio persoană în „{group.label}”. Apasă pe „Personal” pentru a adăuga sau a muta persoane.
-                          </td>
-                        </tr>
-                      )}
-
-                      {catStaff.map((member) => {
-                        const s = combinedStats[member.id];
-                        const memberPref = prefs[member.id];
-                        const initials = member.name
-                          .split(" ")
-                          .filter(Boolean)
-                          .map((x) => x[0])
-                          .join("")
-                          .slice(0, 2)
-                          .toUpperCase();
-
-                        return (
-                          <tr
-                            key={member.id}
-                            className={`hover:bg-slate-50/50 ${dragStaffId === member.id ? "opacity-40" : ""} ${
-                              dropHint?.staffId === member.id
-                                ? dropHint.after
-                                  ? "[&>*]:shadow-[inset_0_-3px_0_0_#2563eb]"
-                                  : "[&>*]:shadow-[inset_0_3px_0_0_#2563eb]"
-                                : ""
-                            }`}
-                            onDragOver={(e) => {
-                              if (!dragStaffId || dragStaffId === member.id) return;
-                              e.preventDefault();
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              const after = e.clientY > rect.top + rect.height / 2;
-                              setDropHint((h) =>
-                                h?.staffId === member.id && h.after === after
-                                  ? h
-                                  : { staffId: member.id, after },
-                              );
-                            }}
-                            onDrop={(e) => {
-                              if (!dragStaffId) return;
-                              e.preventDefault();
-                              const rect = e.currentTarget.getBoundingClientRect();
-                              handleMoveStaff({
-                                staffId: member.id,
-                                after: e.clientY > rect.top + rect.height / 2,
-                                categoryId: member.categoryId,
-                                locationId: group.location?.id,
-                              });
-                            }}
-                          >
-                            <th
-                              draggable
-                              onDragStart={(e) => {
-                                setDragStaffId(member.id);
-                                e.dataTransfer.effectAllowed = "move";
-                                e.dataTransfer.setData("text/plain", member.id);
-                              }}
-                              onDragEnd={() => {
-                                setDragStaffId(null);
-                                setDropHint(null);
-                              }}
-                              title="Trage numele ca să reordonezi sau să muți persoana în alt punct sau altă categorie"
-                              className="sticky left-0 z-10 cursor-grab border-b border-r border-slate-200 bg-white px-3 py-2 text-left font-semibold text-slate-800 active:cursor-grabbing">
-                              <span
-                                className={`mr-2 inline-grid h-7 w-7 place-items-center rounded-lg text-[10px] font-extrabold ${catTheme.avatar}`}
+                            {group.location && (
+                              <tr
+                                onDragOver={(e) => {
+                                  if (!dragStaffId) return;
+                                  e.preventDefault();
+                                  setDropHint((h) =>
+                                    h?.groupKey === group.key && !h.staffId
+                                      ? h
+                                      : { groupKey: group.key },
+                                  );
+                                }}
+                                onDrop={(e) => {
+                                  e.preventDefault();
+                                  handleMoveStaff({
+                                    categoryId: cat.id,
+                                    locationId: group.location?.id,
+                                  });
+                                }}
                               >
-                                {initials || "?"}
-                              </span>
-                              {member.name}
-                              <button
-                                type="button"
-                                title={`Descarcă programul lui ${member.name} (.ics) pentru calendar`}
-                                aria-label={`Descarcă calendarul .ics pentru ${member.name}`}
-                                onClick={() => handleExportIcs(member)}
-                                className="ml-1.5 inline-grid h-6 w-6 place-items-center rounded-md border border-slate-200 bg-white align-middle text-[11px] text-slate-500 hover:border-blue-400 hover:text-blue-700"
+                                <td
+                                  colSpan={dates.length + 4}
+                                  className={`border-b border-slate-200 px-3 py-1.5 text-left ${
+                                    dropHint?.groupKey === group.key && !dropHint.staffId
+                                      ? "bg-blue-100"
+                                      : dragStaffId
+                                        ? "bg-blue-50/70"
+                                        : "bg-white"
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                      <span className={`text-[11px] font-extrabold ${catTheme.groupText}`}>
+                                        ▸ {group.location.name}
+                                      </span>{" "}
+                                      <span className="text-[11px] font-medium text-slate-500">
+                                        ({group.staff.length} pers. · {group.rules.shiftHours}h/tură ·{" "}
+                                        {group.rules.hasNights
+                                          ? `zi ${group.rules.weekdayDayMin}–${group.rules.weekdayDayMax}, noapte ${group.rules.nightMin}–${group.rules.nightMax}`
+                                          : `doar zi ${group.rules.weekdayDayMin}–${group.rules.weekdayDayMax}`}
+                                        )
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        runGenerate({
+                                          targetLocationId: group.location?.id,
+                                          labelOverride: group.label,
+                                        })
+                                      }
+                                      className="no-print rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-bold text-slate-600 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700"
+                                    >
+                                      ✦ Generează punct
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+
+                            {group.staff.length === 0 && (
+                              <tr
+                                onDragOver={(e) => {
+                                  if (!dragStaffId) return;
+                                  e.preventDefault();
+                                  setDropHint((h) =>
+                                    h?.groupKey === group.key && !h.staffId
+                                      ? h
+                                      : { groupKey: group.key },
+                                  );
+                                }}
+                                onDrop={(e) => {
+                                  e.preventDefault();
+                                  handleMoveStaff({
+                                    categoryId: cat.id,
+                                    locationId: group.location?.id,
+                                  });
+                                }}
                               >
-                                📅
-                              </button>
-                            </th>
+                                <td
+                                  colSpan={dates.length + 4}
+                                  className={`border-b border-slate-100 py-4 text-xs text-slate-400 ${
+                                    dropHint?.groupKey === group.key && !dropHint.staffId
+                                      ? "bg-blue-100"
+                                      : ""
+                                  }`}
+                                >
+                                  Nicio persoană în „{group.label}”. Apasă pe „Personal” pentru a
+                                  adăuga sau a muta persoane.
+                                </td>
+                              </tr>
+                            )}
 
-                            {dates.map((d, i) => {
-                              const k = shiftKey(member.id, i);
-                              const shift = schedule[k];
-                              const problem = combinedCellWarnings[k]?.join("\n");
-                              const isUnavail = Boolean(memberPref?.unavailable.includes(i + 1));
-                              const isPref = Boolean(memberPref?.preferred.includes(i + 1));
-                              const holiday = holidays[iso(year, month, i + 1)];
-                              const special = isSpecialMoment(d, holidays);
-
-                              const tips = [
-                                problem,
-                                shift === "Z" ? "Zi 07:00–19:00 (12h)" : "",
-                                shift === "N" ? "Noapte 19:00–07:00 (12h)" : "",
-                                shift === "T1" ? "Dimineață 07:00–15:00 (8h)" : "",
-                                shift === "T2" ? "După-masă 14:00–22:00 (8h)" : "",
-                                shift === "T3" ? "T3 noapte 22:00–07:00 (8h)" : "",
-                                shift === "L" ? "Liber (zi ocolită la generare)" : "",
-                                shift === "R" ? "Liber compensator (recuperează 8h suplimentare)" : "",
-                                isUnavail ? "Zi indisponibilă" : "",
-                                isPref ? "Zi preferată" : "",
-                                holiday,
-                              ].filter(Boolean);
-
-                              const shiftStyle =
-                                shift === "Z" || shift === "T1"
-                                  ? catTheme.dayShift
-                                  : shift === "T2"
-                                    ? "border border-amber-300 bg-amber-100/90 text-amber-900"
-                                    : shift === "N"
-                                      ? "border border-violet-200 bg-violet-50 text-violet-700"
-                                      : shift === "T3"
-                                        ? "border border-indigo-300 bg-indigo-100 text-indigo-800"
-                                        : shift === "C"
-                                          ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
-                                          : shift === "R"
-                                            ? "border border-teal-300 bg-teal-50 text-teal-700"
-                                            : shift === "L"
-                                            ? "border border-slate-300 bg-slate-100 text-slate-600"
-                                            : "bg-transparent hover:bg-slate-100";
+                            {filteredGroupStaff.map((member) => {
+                              const s = combinedStats[member.id];
+                              const memberPref = prefs[member.id];
+                              const initials = member.name
+                                .split(" ")
+                                .filter(Boolean)
+                                .map((x) => x[0])
+                                .join("")
+                                .slice(0, 2)
+                                .toUpperCase();
+                              const rowFlash = flashTarget === `row-${member.id}`;
 
                               return (
-                                <td
-                                  key={i}
-                                  title={tips.join("\n")}
-                                  onDragOver={(e) => e.preventDefault()}
-                                  onDrop={() => handleDrop(k)}
-                                  className={`relative border-b border-r border-slate-100 p-1 ${
-                                    special ? "bg-amber-50/60" : ""
-                                  } ${isUnavail ? "cell-unavail-pattern" : ""} ${
-                                    !isUnavail && isPref ? "border-b-2 border-b-emerald-400" : ""
-                                  } ${problem ? "ring-2 ring-inset ring-rose-500" : ""}`}
+                                <tr
+                                  key={member.id}
+                                  data-staff-row={member.id}
+                                  className={`hover:bg-blue-50/30 ${
+                                    dragStaffId === member.id ? "opacity-40" : ""
+                                  } ${rowFlash ? "bg-blue-50" : ""} ${
+                                    dropHint?.staffId === member.id
+                                      ? dropHint.after
+                                        ? "[&>*]:shadow-[inset_0_-3px_0_0_#2563eb]"
+                                        : "[&>*]:shadow-[inset_0_3px_0_0_#2563eb]"
+                                      : ""
+                                  }`}
+                                  onDragOver={(e) => {
+                                    if (!dragStaffId || dragStaffId === member.id) return;
+                                    e.preventDefault();
+                                    const rect = e.currentTarget.getBoundingClientRect();
+                                    const after = e.clientY > rect.top + rect.height / 2;
+                                    setDropHint((h) =>
+                                      h?.staffId === member.id && h.after === after
+                                        ? h
+                                        : { staffId: member.id, after },
+                                    );
+                                  }}
+                                  onDrop={(e) => {
+                                    if (!dragStaffId) return;
+                                    e.preventDefault();
+                                    const rect = e.currentTarget.getBoundingClientRect();
+                                    handleMoveStaff({
+                                      staffId: member.id,
+                                      after: e.clientY > rect.top + rect.height / 2,
+                                      categoryId: member.categoryId,
+                                      locationId: group.location?.id,
+                                    });
+                                  }}
                                 >
-                                  <button
-                                    type="button"
-                                    draggable={
-                                      shift === "Z" ||
-                                      shift === "N" ||
-                                      shift === "T1" ||
-                                      shift === "T2" ||
-                                      shift === "T3"
-                                    }
-                                    onDragStart={() => setDragKey(k)}
-                                    onClick={() => handleCellClick(member, i)}
-                                    className={`h-8 w-8 rounded-lg text-[11px] font-extrabold transition ${shiftStyle}`}
+                                  <th
+                                    draggable
+                                    onDragStart={(e) => {
+                                      setDragStaffId(member.id);
+                                      e.dataTransfer.effectAllowed = "move";
+                                      e.dataTransfer.setData("text/plain", member.id);
+                                    }}
+                                    onDragEnd={() => {
+                                      setDragStaffId(null);
+                                      setDropHint(null);
+                                    }}
+                                    title="Trage numele ca să reordonezi sau să muți persoana în alt punct sau altă categorie"
+                                    className="sticky left-0 z-10 cursor-grab border-b border-r border-slate-200 bg-white px-2.5 py-2 text-left font-semibold text-slate-800 active:cursor-grabbing"
                                   >
-                                    {shift || ""}
-                                  </button>
-                                </td>
+                                    <div className="flex items-center justify-between gap-1">
+                                      <div className="flex min-w-0 items-center">
+                                        <span
+                                          className={`no-print mr-2 inline-grid h-7 w-7 shrink-0 place-items-center rounded-lg text-[10px] font-extrabold ${catTheme.avatar}`}
+                                        >
+                                          {initials || "?"}
+                                        </span>
+                                        <span className="truncate">{member.name}</span>
+                                      </div>
+                                      <div className="no-print flex shrink-0 items-center gap-1">
+                                        <button
+                                          type="button"
+                                          title={`Copiază programul lui ${member.name} pentru WhatsApp`}
+                                          aria-label={`Copiază programul lui ${member.name} pentru WhatsApp`}
+                                          onClick={() =>
+                                            handleCopyWhatsApp(member, group.location?.name)
+                                          }
+                                          className="inline-grid h-6 w-6 place-items-center rounded-md border border-slate-200 bg-white text-[11px] text-slate-500 hover:border-emerald-400 hover:text-emerald-700"
+                                        >
+                                          📋
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title={`Descarcă programul lui ${member.name} (.ics) pentru calendar`}
+                                          aria-label={`Descarcă calendarul .ics pentru ${member.name}`}
+                                          onClick={() => handleExportIcs(member)}
+                                          className="inline-grid h-6 w-6 place-items-center rounded-md border border-slate-200 bg-white text-[11px] text-slate-500 hover:border-blue-400 hover:text-blue-700"
+                                        >
+                                          📅
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </th>
+
+                                  {dates.map((d, i) => {
+                                    const k = shiftKey(member.id, i);
+                                    const shift = schedule[k];
+                                    const isPinned = pinnedCells.has(k);
+                                    const problem = combinedCellWarnings[k]?.join("\n");
+                                    const isUnavail = Boolean(memberPref?.unavailable.includes(i + 1));
+                                    const isPref = Boolean(memberPref?.preferred.includes(i + 1));
+                                    const holiday = holidays[iso(year, month, i + 1)];
+                                    const special = isSpecialMoment(d, holidays);
+                                    const isFlashing = flashTarget === k;
+
+                                    const tips = [
+                                      problem,
+                                      isPinned ? "🔒 Tură blocată (păstrată la regenerare)" : "",
+                                      shift ? SHIFTS_META[shift].tooltip : "",
+                                      isUnavail ? "Zi indisponibilă" : "",
+                                      isPref ? "Zi preferată" : "",
+                                      holiday,
+                                      shift && isWorkShift(shift)
+                                        ? "Click dreapta: blochează · Alt+Click: caută înlocuitor"
+                                        : "",
+                                    ].filter(Boolean);
+
+                                    const style = shiftBadgeStyle(shift, catTheme.dayShift);
+
+                                    return (
+                                      <td
+                                        key={i}
+                                        title={tips.join("\n")}
+                                        onDragOver={(e) => {
+                                          if (dragKey) e.preventDefault();
+                                        }}
+                                        onDrop={() => {
+                                          if (dragKey) handleDrop(k);
+                                        }}
+                                        onMouseEnter={() => handleCellMouseEnter(member, i)}
+                                        className={`relative border-b border-r border-slate-100 p-1 ${
+                                          hoverDay === i
+                                            ? "bg-blue-50/40"
+                                            : special
+                                              ? "bg-amber-50/60"
+                                              : ""
+                                        } ${isUnavail ? "cell-unavail-pattern" : ""} ${
+                                          !isUnavail && isPref
+                                            ? "border-b-2 border-b-emerald-400"
+                                            : ""
+                                        } ${problem ? "ring-2 ring-inset ring-rose-500" : ""} ${
+                                          isFlashing ? "cell-flash" : ""
+                                        }`}
+                                      >
+                                        <button
+                                          type="button"
+                                          data-cell={k}
+                                          draggable={paintShift === "cycle" && isWorkShift(shift)}
+                                          onDragStart={() => setDragKey(k)}
+                                          onMouseDown={(e) =>
+                                            handleCellMouseDown(e, member, i, group.key)
+                                          }
+                                          onClick={() => handleCellClick(member, i)}
+                                          onContextMenu={(e) => {
+                                            e.preventDefault();
+                                            togglePin(k);
+                                          }}
+                                          onKeyDown={(e) => handleCellKeyDown(e, member, i)}
+                                          aria-label={`${member.name}, ziua ${i + 1}: ${
+                                            shift ? SHIFTS_META[shift].title : "liber"
+                                          }${isPinned ? ", blocată" : ""}`}
+                                          className={`relative h-8 w-8 select-none rounded-lg text-[11px] font-extrabold transition focus:outline-none focus:ring-2 focus:ring-blue-500 ${style} ${
+                                            paintShift === "replace" && isWorkShift(shift)
+                                              ? "cursor-pointer hover:ring-2 hover:ring-blue-500"
+                                              : ""
+                                          }`}
+                                        >
+                                          {shift || ""}
+                                          {isPinned && shift && (
+                                            <span
+                                              aria-hidden="true"
+                                              className="no-print absolute -right-0.5 -top-0.5 grid h-3.5 w-3.5 place-items-center rounded-full bg-amber-500 text-[7px] text-white shadow-sm"
+                                            >
+                                              🔒
+                                            </span>
+                                          )}
+                                        </button>
+                                      </td>
+                                    );
+                                  })}
+
+                                  <td
+                                    className="border-b border-r border-slate-100 bg-slate-50/60 px-1.5"
+                                    title={s ? `Normă: ${s.targetHours}h` : ""}
+                                  >
+                                    <div className="font-bold text-slate-800">{s?.total ?? 0}h</div>
+                                    {s && s.overtime > 0 && (
+                                      <div
+                                        className="text-[10px] font-bold text-rose-600"
+                                        title="Ore suplimentare (Z în weekend sau sărbători), de recuperat cu zile R"
+                                      >
+                                        +{s.overtime}h supl.
+                                      </div>
+                                    )}
+                                    {(!s || s.overtime === 0 || s.diff !== 0) && (
+                                      <div
+                                        className={`text-[10px] ${
+                                          s && s.diff !== 0
+                                            ? "font-bold text-rose-600"
+                                            : "text-slate-400"
+                                        }`}
+                                      >
+                                        {s && s.diff > 0 ? "+" : ""}
+                                        {s?.diff ?? 0}h
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="border-b border-r border-slate-100 bg-slate-50/60 px-1.5 font-bold">
+                                    {group.rules.hasNights ? (
+                                      <span
+                                        className={
+                                          s && s.n !== s.targetNights
+                                            ? "text-rose-600"
+                                            : "text-slate-700"
+                                        }
+                                      >
+                                        {s?.n ?? 0}/{s?.targetNights ?? 0}
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-300">—</span>
+                                    )}
+                                  </td>
+                                  <td className="border-b border-slate-100 bg-amber-50/50 px-1.5 font-bold text-amber-700">
+                                    {s?.premium ?? 0}h
+                                  </td>
+                                </tr>
                               );
                             })}
 
-                            <td
-                              className="border-b border-r border-slate-100 bg-slate-50/60 px-1.5"
-                              title={s ? `Normă: ${s.targetHours}h` : ""}
-                            >
-                              <div className="font-bold text-slate-800">{s?.total ?? 0}h</div>
-                              {s && s.overtime > 0 && (
-                                <div
-                                  className="text-[10px] font-bold text-rose-600"
-                                  title="Ore suplimentare (Z în weekend sau sărbători), de recuperat cu zile R"
+                            {/* Per-Category Daily Coverage Summary Row */}
+                            {catVal && (
+                              <tr>
+                                <th className="sticky left-0 z-10 border-b-2 border-r border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-[10px] font-bold text-slate-600">
+                                  Acoperire{" "}
+                                  {group.location ? group.location.name : cat.name.split(" ")[0]} (☀
+                                  {group.rules.shiftHours === 8 &&
+                                  (group.rules.weekdayAfternoonMax > 0 ||
+                                    group.rules.weekendAfternoonMax > 0)
+                                    ? " / ⛅"
+                                    : ""}
+                                  {group.rules.hasNights ? " / ☾" : ""})
+                                </th>
+                                {catVal.dayCoverage.map((cov) => {
+                                  const showT2 =
+                                    group.rules.shiftHours === 8 &&
+                                    (group.rules.weekdayAfternoonMax > 0 ||
+                                      group.rules.weekendAfternoonMax > 0);
+                                  return (
+                                    <td
+                                      key={cov.dayIndex}
+                                      title={`${group.label} · Ziua ${cov.dayIndex + 1}: ${cov.d} ${
+                                        group.rules.shiftHours === 8 ? "T1" : "Z"
+                                      } (${cov.minD}–${cov.maxD})${
+                                        showT2 ? `, ${cov.t2} T2 (${cov.minT2}–${cov.maxT2})` : ""
+                                      }${
+                                        group.rules.hasNights
+                                          ? `, ${cov.n} N (${cov.minN}–${cov.maxN})`
+                                          : ""
+                                      }`}
+                                      className="border-b-2 border-r border-slate-200 bg-slate-50 px-0.5 py-1"
+                                    >
+                                      <span
+                                        className={`block rounded text-[10px] font-bold ${
+                                          cov.dayOk
+                                            ? "bg-emerald-50 text-emerald-700"
+                                            : "bg-rose-100 text-rose-700"
+                                        }`}
+                                      >
+                                        ☀{cov.d}
+                                      </span>
+                                      {showT2 && (
+                                        <span
+                                          className={`mt-0.5 block rounded text-[10px] font-bold ${
+                                            cov.afternoonOk
+                                              ? "bg-emerald-50 text-emerald-700"
+                                              : "bg-rose-100 text-rose-700"
+                                          }`}
+                                        >
+                                          ⛅{cov.t2}
+                                        </span>
+                                      )}
+                                      {group.rules.hasNights && (
+                                        <span
+                                          className={`mt-0.5 block rounded text-[10px] font-bold ${
+                                            cov.nightOk
+                                              ? "bg-emerald-50 text-emerald-700"
+                                              : "bg-rose-100 text-rose-700"
+                                          }`}
+                                        >
+                                          ☾{cov.n}
+                                        </span>
+                                      )}
+                                    </td>
+                                  );
+                                })}
+                                <td
+                                  colSpan={3}
+                                  className="border-b-2 border-slate-200 bg-slate-100 text-[11px] font-bold text-slate-600"
                                 >
-                                  +{s.overtime}h supl.
-                                </div>
-                              )}
-                              {(!s || s.overtime === 0 || s.diff !== 0) && (
-                                <div
-                                  className={`text-[10px] ${
-                                    s && s.diff !== 0 ? "font-bold text-rose-600" : "text-slate-400"
-                                  }`}
-                                >
-                                  {s && s.diff > 0 ? "+" : ""}
-                                  {s?.diff ?? 0}h
-                                </div>
-                              )}
-                            </td>
-                            <td className="border-b border-r border-slate-100 bg-slate-50/60 px-1.5 font-bold">
-                              {group.rules.hasNights ? (
-                                <span
-                                  className={
-                                    s && s.n !== s.targetNights ? "text-rose-600" : "text-slate-700"
+                                  {
+                                    catVal.dayCoverage.filter(
+                                      (c) => c.dayOk && c.afternoonOk && c.nightOk,
+                                    ).length
                                   }
-                                >
-                                  {s?.n ?? 0}/{s?.targetNights ?? 0}
-                                </span>
-                              ) : (
-                                <span className="text-slate-300">—</span>
-                              )}
-                            </td>
-                            <td className="border-b border-slate-100 bg-amber-50/50 px-1.5 font-bold text-amber-700">
-                              {s?.premium ?? 0}h
-                            </td>
-                          </tr>
-                        );
-                      })}
-
-                      {/* Per-Category Daily Coverage Summary Row */}
-                      {catVal && (
-                        <tr>
-                          <th className="sticky left-0 z-10 border-b-2 border-r border-slate-200 bg-slate-50 px-3 py-1.5 text-left text-[10px] font-bold text-slate-600">
-                            Acoperire {group.location ? group.location.name : cat.name.split(" ")[0]} (☀
-                            {group.rules.shiftHours === 8 &&
-                            (group.rules.weekdayAfternoonMax > 0 ||
-                              group.rules.weekendAfternoonMax > 0)
-                              ? " / ⛅"
-                              : ""}
-                            {group.rules.hasNights ? " / ☾" : ""})
-                          </th>
-                          {catVal.dayCoverage.map((cov) => {
-                            const showT2 =
-                              group.rules.shiftHours === 8 &&
-                              (group.rules.weekdayAfternoonMax > 0 ||
-                                group.rules.weekendAfternoonMax > 0);
-                            return (
-                              <td
-                                key={cov.dayIndex}
-                                title={`${group.label} · Ziua ${cov.dayIndex + 1}: ${cov.d} ${
-                                  group.rules.shiftHours === 8 ? "T1" : "Z"
-                                } (${cov.minD}–${cov.maxD})${
-                                  showT2 ? `, ${cov.t2} T2 (${cov.minT2}–${cov.maxT2})` : ""
-                                }${
-                                  group.rules.hasNights
-                                    ? `, ${cov.n} N (${cov.minN}–${cov.maxN})`
-                                    : ""
-                                }`}
-                                className="border-b-2 border-r border-slate-200 bg-slate-50 px-0.5 py-1"
-                              >
-                                <span
-                                  className={`block rounded text-[10px] font-bold ${
-                                    cov.dayOk
-                                      ? "bg-emerald-50 text-emerald-700"
-                                      : "bg-rose-100 text-rose-700"
-                                  }`}
-                                >
-                                  ☀{cov.d}
-                                </span>
-                                {showT2 && (
-                                  <span
-                                    className={`mt-0.5 block rounded text-[10px] font-bold ${
-                                      cov.afternoonOk
-                                        ? "bg-emerald-50 text-emerald-700"
-                                        : "bg-rose-100 text-rose-700"
-                                    }`}
-                                  >
-                                    ⛅{cov.t2}
-                                  </span>
-                                )}
-                                {group.rules.hasNights && (
-                                  <span
-                                    className={`mt-0.5 block rounded text-[10px] font-bold ${
-                                      cov.nightOk
-                                        ? "bg-emerald-50 text-emerald-700"
-                                        : "bg-rose-100 text-rose-700"
-                                    }`}
-                                  >
-                                    ☾{cov.n}
-                                  </span>
-                                )}
-                              </td>
-                            );
-                          })}
-                          <td
-                            colSpan={3}
-                            className="border-b-2 border-slate-200 bg-slate-100 text-[11px] font-bold text-slate-600"
-                          >
-                            {
-                              catVal.dayCoverage.filter(
-                                (c) => c.dayOk && c.afternoonOk && c.nightOk,
-                              ).length
-                            }
-                            /{catVal.dayCoverage.length} zile OK
-                          </td>
-                        </tr>
-                      )}
+                                  /{catVal.dayCoverage.length} zile OK
+                                </td>
+                              </tr>
+                            )}
                           </Fragment>
                         );
                       })}
@@ -2074,16 +2162,48 @@ export function ShiftManagerClient() {
           </div>
         </section>
 
-        {/* Warnings Accordion */}
-        {combinedWarnings.length > 0 && (
+        {/* Print-Only Hospital Signatures */}
+        <div className="print-only mt-6 grid grid-cols-3 gap-8 pt-2 text-[10px] text-slate-700">
+          <div>
+            <div className="font-bold">Întocmit,</div>
+            <div className="mt-6 border-t border-slate-400 pt-1">Asistent șef / Coordonator</div>
+          </div>
+          <div>
+            <div className="font-bold">Verificat,</div>
+            <div className="mt-6 border-t border-slate-400 pt-1">Șef secție / Compartiment</div>
+          </div>
+          <div>
+            <div className="font-bold">Aprobat,</div>
+            <div className="mt-6 border-t border-slate-400 pt-1">Director îngrijiri / Manager</div>
+          </div>
+        </div>
+
+        {/* Interactive Warnings Accordion */}
+        {warningEntries.length > 0 && (
           <details className="no-print mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
             <summary className="cursor-pointer font-bold">
-              Vezi toate cele {combinedWarnings.length} atenționări
+              Vezi toate cele {warningEntries.length} atenționări (click pe o atenționare pentru a
+              sări la celulă)
             </summary>
-            <ul className="mt-2 list-disc columns-1 space-y-1 pl-5 md:columns-2">
-              {combinedWarnings.slice(0, 80).map((w, i) => (
-                <li key={i}>{w}</li>
-              ))}
+            <ul className="mt-2 max-h-60 list-disc columns-1 space-y-1 overflow-y-auto pl-5 md:columns-2">
+              {warningEntries.map((entry, i) => {
+                const clickable = Boolean(entry.cellKey || entry.staffId);
+                return (
+                  <li key={i} className="break-inside-avoid">
+                    {clickable ? (
+                      <button
+                        type="button"
+                        onClick={() => jumpToWarning(entry)}
+                        className="text-left underline decoration-rose-300 underline-offset-2 hover:text-rose-950 hover:decoration-rose-700"
+                      >
+                        {entry.text}
+                      </button>
+                    ) : (
+                      entry.text
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </details>
         )}
@@ -2095,11 +2215,12 @@ export function ShiftManagerClient() {
             © {new Date().getFullYear()} {APP_AUTHOR}. Toate drepturile rezervate.
           </span>
           <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-600">
-            v{APP_VERSION}
+            v{APP_VERSION}-v2
           </span>
           <span className="hidden text-slate-400 sm:inline">·</span>
           <span className="text-slate-500">
-            Date salvate privat în browser · Scurtături: ⌘/Ctrl+Z (Undo), ⌘/Ctrl+S (Backup)
+            Scurtături: Săgeți + Z/N/1/2/3/C/L/R/Del/P · Click dreapta = 🔒 · Alt+Click = 🔄
+            Înlocuire · ⌘/Ctrl+Z (Undo) · ⌘/Ctrl+S (Backup)
           </span>
         </div>
         <button
@@ -2122,46 +2243,23 @@ export function ShiftManagerClient() {
         />
       )}
 
-      {/* Confirmation Modal */}
-      {dialog && (
-        <div
-          className="fixed inset-0 z-50 grid place-items-center bg-slate-900/45 p-4 backdrop-blur-[2px]"
-          role="dialog"
-          aria-modal="true"
-          onClick={() => setDialog(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 className="text-base font-bold text-slate-900">{dialog.title}</h3>
-            <p className="mt-2 text-sm text-slate-600">{dialog.message}</p>
-            <div className="mt-5 flex justify-end gap-2">
-              {!dialog.infoOnly && (
-                <button
-                  type="button"
-                  onClick={() => setDialog(null)}
-                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
-                >
-                  Anulează
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  dialog.onConfirm?.();
-                  setDialog(null);
-                }}
-                className={`rounded-lg px-4 py-2 text-xs font-bold text-white ${
-                  dialog.danger ? "bg-rose-600 hover:bg-rose-700" : "bg-blue-600 hover:bg-blue-700"
-                }`}
-              >
-                {dialog.confirmLabel ?? (dialog.infoOnly ? "Am înțeles" : "Confirmă")}
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Replacement Assistant Modal */}
+      {replacementCtx && replacementModalData && (
+        <ReplacementModal
+          year={year}
+          month={month}
+          dayIndex={replacementCtx.dayIndex}
+          member={replacementCtx.member}
+          shift={replacementCtx.shift}
+          groupLabel={replacementModalData.group.label}
+          candidates={replacementModalData.candidates}
+          onReplace={handleApplyReplacement}
+          onClose={() => setReplacementCtx(null)}
+        />
       )}
+
+      {/* Confirmation Modal */}
+      {dialog && <ConfirmDialog dialog={dialog} onClose={() => setDialog(null)} />}
     </div>
   );
 }
