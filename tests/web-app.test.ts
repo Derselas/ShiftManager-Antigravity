@@ -13,6 +13,7 @@ import {
 } from "../lib/holidays.ts";
 import { buildShiftIcs, icsFileName } from "../lib/ics.ts";
 import { buildGroups } from "../lib/groups.ts";
+import { fillNorm } from "../lib/norm-fill.ts";
 import { computePersonNorm } from "../lib/norm.ts";
 import { locationRulesFromPreset } from "../lib/presets.ts";
 import { holidayDayIndexes, monthOvertime } from "../lib/overtime.ts";
@@ -904,4 +905,38 @@ test("backup import ignores invalid month keys (only months 0-11 are valid)", ()
   backup.months = { "2026-10": empty, "2026-11": empty, "2026-12": empty, "2026-99": empty };
   const parsed = parseBackupJson(JSON.stringify(backup));
   assert.deepEqual(Object.keys(parsed.importedMonths).sort(), ["2026-10", "2026-11"]);
+});
+
+test("fillNorm adds shifts to under-norm staff without breaking rest rules or max coverage", () => {
+  const staff = Array.from({ length: 7 }, (_, i) => ({ id: `a${i}`, name: `A${i + 1}`, categoryId: "c" }));
+  const rules = { ...RULES_12H_FULL, weekdayDayMin: 2, weekdayDayMax: 3, weekendDayMin: 2, weekendDayMax: 3, nightMin: 1, nightMax: 2 };
+  const category = { id: "c", name: "Asistenți", rules } as unknown as StaffCategory;
+  const groups = buildGroups([category], staff, {});
+  const schedule = generateSchedule(2026, 9, {}, staff, {}, rules);
+  const before = validateSchedule(2026, 9, schedule, staff, {}, rules);
+  const result = fillNorm(2026, 9, schedule, groups, {});
+  const after = validateSchedule(2026, 9, result.schedule, staff, {}, rules);
+  for (const m of staff) {
+    assert.ok(after.stats[m.id].diff >= before.stats[m.id].diff, "nimeni nu coboară sub ce avea");
+    assert.ok(after.stats[m.id].diff <= 0 || before.stats[m.id].diff > 0, "nu depășește norma");
+  }
+  assert.ok(after.warnings.length <= before.warnings.length, "nu apar avertismente noi");
+  // concediile/liberele fixate rămân neschimbate
+  for (const [k, v] of Object.entries(schedule)) {
+    if (v === "C" || v === "L" || v === "R") assert.equal(result.schedule[k], v);
+  }
+});
+
+test("fillNorm closes 12h gaps by re-planning a person's row (7 staff, October)", () => {
+  const staff = Array.from({ length: 7 }, (_, i) => ({ id: `b${i}`, name: `B${i + 1}`, categoryId: "c" }));
+  const rules = { ...RULES_12H_FULL, weekdayDayMin: 2, weekdayDayMax: 3, weekendDayMin: 2, weekendDayMax: 3, nightMin: 1, nightMax: 2 };
+  const groups = buildGroups([{ id: "c", name: "A", rules } as unknown as StaffCategory], staff, {});
+  const schedule = generateSchedule(2026, 9, {}, staff, {}, rules);
+  const before = validateSchedule(2026, 9, schedule, staff, {}, rules);
+  const result = fillNorm(2026, 9, schedule, groups, {});
+  const after = validateSchedule(2026, 9, result.schedule, staff, {}, rules);
+  const under = (v: typeof before) => staff.filter((m) => v.stats[m.id].diff < 0).length;
+  assert.ok(under(after) <= under(before));
+  assert.ok(after.warnings.length <= before.warnings.length);
+  assert.ok(!after.warnings.some((w) => w.includes("după noapte") || w.includes("repaus sub 24h")));
 });
