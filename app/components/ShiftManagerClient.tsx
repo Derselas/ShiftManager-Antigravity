@@ -46,6 +46,7 @@ import { validateSchedule } from "@/lib/validator";
 import { APP_AUTHOR, APP_VERSION } from "@/lib/version";
 import { buildShiftIcs, icsFileName } from "@/lib/ics";
 import { buildGroups, rulesForStaff, staffLocation } from "@/lib/groups";
+import { countUnderNorm, fillNorm } from "@/lib/norm-fill";
 import { MAX_COVERAGE_VALUE, setRuleValue } from "@/lib/rules-edit";
 import { moveStaff, type StaffMoveTarget } from "@/lib/staff-move";
 import { effectivePersonShiftHours } from "@/lib/norm";
@@ -490,6 +491,37 @@ export function ShiftManagerClient() {
     else delete next[dragKey];
     commit(next, "Tură mutată");
     setDragKey(null);
+  };
+
+  const underNormCount = useMemo(
+    () => countUnderNorm(groups, prefs, combinedStats),
+    [groups, prefs, combinedStats],
+  );
+
+  const handleFillNorm = () => {
+    const result = fillNorm(
+      year,
+      month,
+      schedule,
+      groups,
+      prefs,
+      adjacent.previous,
+      adjacent.following,
+    );
+    if (result.added === 0) {
+      setStatus(
+        result.remaining.length === 0
+          ? "Toți sunt la normă — nu era nimic de completat"
+          : `Nu s-a putut adăuga nimic fără să se încalce repausul sau acoperirea maximă (${result.remaining.length} sub normă)`,
+      );
+      return;
+    }
+    commit(
+      result.schedule,
+      result.remaining.length === 0
+        ? `Norma completată: ${result.added} ture adăugate`
+        : `Norma completată parțial: ${result.added} ture adăugate, ${result.remaining.length} persoane rămân sub normă`,
+    );
   };
 
   const handleGenerate = () => {
@@ -1035,6 +1067,15 @@ export function ShiftManagerClient() {
                 {label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={handleFillNorm}
+              disabled={underNormCount === 0}
+              title="Adaugă ture persoanelor sub normă, doar în zilele libere unde nu se încalcă repausul sau acoperirea maximă. Nu mută și nu șterge nimic."
+              className="rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              ⚖ Completează norma{underNormCount > 0 ? ` (${underNormCount})` : ""}
+            </button>
             <button
               type="button"
               onClick={handleGenerate}
